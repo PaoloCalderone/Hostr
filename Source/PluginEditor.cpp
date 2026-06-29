@@ -3676,6 +3676,7 @@ void PluginEditor::resized()
                 if (psc && psc->getProcessor() == slot.parallelProcessor)
                 {
                     psc->setZoomLevel(zoomLevel);
+                    psc->setRootSourceSlotIndex(i);
                     psc->setOutputFooterTop(footerTop + masterOutputLower);
                 }
             }
@@ -3693,11 +3694,7 @@ void PluginEditor::resized()
         const float childSlotPad = 35.0f * zoomLevel;
         const float childSlotH = 20.0f * zoomLevel;
         const int splitScroll = multiPanel->getHorizontalScrollOffset();
-        const float endX = (float)multiPanel->getX()
-                         - (float)splitScroll
-                         + childSlotPad;
-        const float visibleEndX = splitScroll == 0 ? endX
-                                                   : (float)multiPanel->getX();
+        const float endX = (float)multiPanel->getX() + childSlotPad;
         const float endY = (float)multiPanel->getY() + (float)topOffset
                          + childHeaderH + childHeaderGap + childSlotH * 0.5f;
 
@@ -3719,14 +3716,39 @@ void PluginEditor::resized()
 
             const auto source = slots[i]->getBounds().toFloat();
             arrow->setArrow({ source.getRight(), source.getCentreY() },
-                            { visibleEndX, endY },
+                            { endX, endY },
                             zoomLevel,
                             ParallelSplitComponent::getSplitGroupColour(0),
                             i == multiPanel->getActiveSlotIndex(),
-                            splitScroll == 0);
+                            splitScroll == 0,
+                            splitScroll != 0);
             addAndMakeVisible(*arrow);
             arrow->toFront(false);
             masterSplitArrowButtons.push_back(std::move(arrow));
+
+            if (processor.pluginSlots[i].parallelProcessor != nullptr
+                && processor.pluginSlots[i].parallelProcessor->getNumChains() > 1
+                && splitScroll == 0)
+            {
+                auto fadeArrow = std::make_unique<SplitArrowButton>();
+                fadeArrow->setInterceptsMouseClicks(false, false);
+
+                const float fadeLength = juce::jmax(1.0f,
+                                                    (float)(masterX + masterW)
+                                                        + juce::jmax(10.0f * zoomLevel, 18.0f * zoomLevel)
+                                                        - source.getRight());
+                const float fadeControlEndX = source.getRight() + fadeLength / 0.42f;
+                fadeArrow->setArrow({ source.getRight(), source.getCentreY() },
+                                    { fadeControlEndX, source.getCentreY() },
+                                    zoomLevel,
+                                    ParallelSplitComponent::getSplitGroupColour(0),
+                                    i == multiPanel->getActiveSlotIndex(),
+                                    false,
+                                    true);
+                addAndMakeVisible(*fadeArrow);
+                fadeArrow->toFront(false);
+                masterSplitArrowButtons.push_back(std::move(fadeArrow));
+            }
         }
     }
 

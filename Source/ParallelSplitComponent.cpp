@@ -208,7 +208,7 @@ juce::Colour ParallelSplitComponent::getSplitGroupColour(int splitGroupId)
 {
     static constexpr juce::uint32 colours[] =
     {
-        0xff28b7c9, 0xffb79cff, 0xff36ff98, 0xffffdf58,
+        0xffff8246, 0xffb79cff, 0xff36ff98, 0xffffdf58,
         0xffff5ba0, 0xffc55cff, 0xff43e6ff, 0xffff8246
     };
 
@@ -326,9 +326,10 @@ juce::Rectangle<float> SplitArrowButton::getHitBounds(juce::Point<float> start,
 void SplitArrowButton::setArrow(juce::Point<float> startInParent,
                                 juce::Point<float> endInParent,
                                 float zoom,
-                                juce::Colour colour,
-                                bool active,
-                                bool showEndSegment)
+                                 juce::Colour colour,
+                                 bool active,
+                                 bool showEndSegment,
+                                 bool useSplitFade)
 {
     const auto hit = getHitBounds(startInParent, endInParent, zoom, 20.0f * zoom);
     setBounds(hit.toNearestInt());
@@ -339,6 +340,7 @@ void SplitArrowButton::setArrow(juce::Point<float> startInParent,
     arrowColour = colour;
     arrowActive = active;
     arrowShowEndSegment = showEndSegment;
+    arrowUseSplitFade = useSplitFade;
     repaint();
 }
 
@@ -348,13 +350,71 @@ void SplitArrowButton::paintArrow(juce::Graphics& g,
                                   float zoom,
                                   juce::Colour colour,
                                   bool active,
-                                  bool showEndSegment)
+                                  bool showEndSegment,
+                                  bool useSplitFade)
 {
     if (end.x <= start.x)
         return;
 
     const float arrowSize = juce::jmax(5.0f, 7.0f * zoom);
     const float availableW = end.x - start.x;
+    const auto strokeType = juce::PathStrokeType(active ? juce::jmax(1.5f, 2.2f * zoom)
+                                                        : juce::jmax(1.0f, 1.3f * zoom),
+                                                 juce::PathStrokeType::curved,
+                                                 juce::PathStrokeType::rounded);
+    const auto strokeColour = active ? colour.withAlpha(0.94f) : colour.withAlpha(0.36f);
+
+    if (useSplitFade && !showEndSegment)
+    {
+        const float fadeW = juce::jlimit(28.0f * zoom, 80.0f * zoom, availableW * 0.42f);
+        const juce::Point<float> fadeEnd { juce::jmin(end.x, start.x + fadeW), start.y };
+
+        juce::Path exitPath;
+        exitPath.startNewSubPath(start);
+        exitPath.lineTo(fadeEnd);
+        juce::ColourGradient exitGradient(strokeColour, start,
+                                          strokeColour.withAlpha(0.0f), fadeEnd,
+                                          false);
+        g.setGradientFill(exitGradient);
+        g.strokePath(exitPath, strokeType);
+
+        const float dotRadius = active ? juce::jmax(2.4f, 4.1f * zoom)
+                                       : juce::jmax(1.8f, 3.0f * zoom);
+        g.setColour(strokeColour);
+        g.fillEllipse(start.x - dotRadius, start.y - dotRadius, dotRadius * 2.0f, dotRadius * 2.0f);
+        return;
+    }
+
+    if (useSplitFade)
+    {
+        juce::Path entryPath;
+        entryPath.startNewSubPath(start);
+        const float cornerRadius = juce::jmin(juce::jmax(4.0f, 7.0f * zoom),
+                                              juce::jmax(1.0f, std::abs(end.y - start.y) * 0.42f));
+        const float verticalSign = end.y >= start.y ? 1.0f : -1.0f;
+        entryPath.lineTo(start.x, end.y - verticalSign * cornerRadius);
+        entryPath.quadraticTo(start.x, end.y, start.x + cornerRadius, end.y);
+        entryPath.lineTo(end.x - arrowSize, end.y);
+        juce::ColourGradient entryGradient(strokeColour.withAlpha(0.0f), start,
+                                           strokeColour, { end.x, end.y },
+                                           false);
+        g.setGradientFill(entryGradient);
+        g.strokePath(entryPath, strokeType);
+
+        if (showEndSegment)
+        {
+            g.setColour(strokeColour);
+            juce::Path arrowHead;
+            arrowHead.startNewSubPath(end);
+            arrowHead.lineTo(end.x - arrowSize, end.y - arrowSize * 0.62f);
+            arrowHead.lineTo(end.x - arrowSize, end.y + arrowSize * 0.62f);
+            arrowHead.closeSubPath();
+            g.fillPath(arrowHead);
+        }
+
+        return;
+    }
+
     const float trunkX = start.x + juce::jlimit(8.0f * zoom,
                                                 juce::jmax(8.0f * zoom, availableW - arrowSize * 2.2f),
                                                 availableW * 0.46f);
@@ -373,11 +433,8 @@ void SplitArrowButton::paintArrow(juce::Graphics& g,
         connector.lineTo(end.x - arrowSize, end.y);
     }
 
-    g.setColour(active ? colour.withAlpha(0.94f) : colour.withAlpha(0.36f));
-    g.strokePath(connector, juce::PathStrokeType(active ? juce::jmax(1.5f, 2.2f * zoom)
-                                                       : juce::jmax(1.0f, 1.3f * zoom),
-                                                 juce::PathStrokeType::curved,
-                                                 juce::PathStrokeType::rounded));
+    g.setColour(strokeColour);
+    g.strokePath(connector, strokeType);
 
     if (showEndSegment)
     {
@@ -392,6 +449,32 @@ void SplitArrowButton::paintArrow(juce::Graphics& g,
     const float dotRadius = active ? juce::jmax(2.4f, 4.1f * zoom)
                                    : juce::jmax(1.8f, 3.0f * zoom);
     g.fillEllipse(start.x - dotRadius, start.y - dotRadius, dotRadius * 2.0f, dotRadius * 2.0f);
+}
+
+static void paintSplitExitFade(juce::Graphics& g,
+                               juce::Point<float> start,
+                               juce::Point<float> end,
+                               float zoom,
+                               juce::Colour colour,
+                               bool active)
+{
+    if (end.x <= start.x)
+        return;
+
+    const auto strokeColour = active ? colour.withAlpha(0.88f) : colour.withAlpha(0.32f);
+    const auto strokeType = juce::PathStrokeType(active ? juce::jmax(1.5f, 2.2f * zoom)
+                                                       : juce::jmax(1.0f, 1.3f * zoom),
+                                                 juce::PathStrokeType::curved,
+                                                 juce::PathStrokeType::rounded);
+    juce::Path exitPath;
+    exitPath.startNewSubPath(start);
+    exitPath.lineTo(end.x, start.y);
+
+    juce::ColourGradient exitGradient(strokeColour, start,
+                                      strokeColour.withAlpha(0.0f), { end.x, start.y },
+                                      false);
+    g.setGradientFill(exitGradient);
+    g.strokePath(exitPath, strokeType);
 }
 
 bool SplitArrowButton::hitTest(int x, int y)
@@ -441,7 +524,7 @@ void SplitArrowButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHig
     if (shouldDrawButtonAsDown)
         colour = colour.brighter(0.35f);
 
-    paintArrow(g, localStart, localEnd, arrowZoom, colour, arrowActive, arrowShowEndSegment);
+    paintArrow(g, localStart, localEnd, arrowZoom, colour, arrowActive, arrowShowEndSegment, arrowUseSplitFade);
 }
 
 // ==============================================================================
@@ -645,7 +728,18 @@ void ParallelChainSlotComponent::mouseDown(const juce::MouseEvent& e)
     auto dotHit = getBypassDotBounds().expanded(6.0f);
     if (dotHit.contains(e.position))
     {
+        const bool isParallelSplitSlot = chain.slots[slotIndex].type == ParallelSplitProcessor::ChainSlotType::ParallelSplit
+                                      && chain.slots[slotIndex].parallelProcessor != nullptr;
         parallelProcessor->setSlotBypassed(chain, slotIndex, !chain.slots[slotIndex].bypassed);
+        if (isParallelSplitSlot)
+        {
+            if (auto* splitComponent = findParentComponentOfClass<ParallelSplitComponent>())
+            {
+                splitComponent->rebuildChainComponents();
+                if (auto* editor = splitComponent->findParentComponentOfClass<PluginEditor>())
+                    editor->scheduleLayoutUpdate();
+            }
+        }
         repaint();
         return;
     }
@@ -1530,6 +1624,7 @@ void ParallelSplitComponent::rebuildChainComponents()
                 group.startVisualIndex = (int)flattened.size();
                 group.activeSlotIndex = activeSlotIndex;
                 group.splitGroupId = nextSplitGroupId++;
+                group.activeProcessor = activeIt->processor;
                 group.tabs = nestedTabs;
 
                 const bool activeSplitSlotBypassed = chain.slots[(size_t)activeIt->slotIndex].bypassed;
@@ -1773,6 +1868,16 @@ void ParallelSplitComponent::setRootDisabledByAncestor(bool shouldDisable)
     rebuildChainComponents();
 }
 
+void ParallelSplitComponent::setRootSourceSlotIndex(int slotIndex)
+{
+    const int clamped = (slotIndex >= 0 && slotIndex < 8) ? slotIndex : -1;
+    if (rootSourceSlotIndex == clamped)
+        return;
+
+    rootSourceSlotIndex = clamped;
+    repaint();
+}
+
 void ParallelSplitComponent::paint(juce::Graphics& g)
 {
     auto b = getLocalBounds().toFloat();
@@ -1812,6 +1917,35 @@ void ParallelSplitComponent::paintOverChildren(juce::Graphics& g)
 
 void ParallelSplitComponent::drawNestedSplitOverlays(juce::Graphics& g)
 {
+    if (parallelProcessor != nullptr && rootSourceSlotIndex >= 0 && rootSourceSlotIndex < 8)
+    {
+        const auto colour = getSplitGroupColour(0);
+        for (int targetVisualIndex = 0; targetVisualIndex < (int)chainSlots.size(); ++targetVisualIndex)
+        {
+            if ((*chainSlots[(size_t)targetVisualIndex]).size() <= rootSourceSlotIndex)
+                continue;
+
+            const auto& targetChainInfo = displayChains[(size_t)targetVisualIndex];
+            if (targetChainInfo.processor != parallelProcessor || targetChainInfo.chainIndex <= 0)
+                continue;
+
+            auto* targetSlot = (*chainSlots[(size_t)targetVisualIndex])[0];
+            auto* sourceRowSlot = (*chainSlots[(size_t)targetVisualIndex])[rootSourceSlotIndex];
+            if (targetSlot == nullptr || sourceRowSlot == nullptr)
+                continue;
+
+            const auto target = targetSlot->getBounds().toFloat();
+            const auto sourceRow = sourceRowSlot->getBounds().toFloat();
+            const juce::Point<float> arrowStart {
+                target.getX() - juce::jmax(12.0f * zoomLevel, 28.0f * zoomLevel),
+                sourceRow.getCentreY()
+            };
+
+            SplitArrowButton::paintArrow(g, arrowStart, { target.getX(), target.getCentreY() },
+                                          zoomLevel, colour, true, true, true);
+        }
+    }
+
     for (const auto& group : nestedSplitGroups)
     {
         if (group.sourceVisualIndex < 0 || group.sourceVisualIndex >= (int)chainSlots.size()
@@ -1820,16 +1954,6 @@ void ParallelSplitComponent::drawNestedSplitOverlays(juce::Graphics& g)
             continue;
 
         const auto colour = getSplitGroupColour(group.splitGroupId);
-        if (group.startVisualIndex >= (int)chainSlots.size()
-            || (*chainSlots[(size_t)group.startVisualIndex]).size() <= 0)
-            continue;
-
-        auto* targetSlot = (*chainSlots[(size_t)group.startVisualIndex])[0];
-        if (!targetSlot) continue;
-
-        const auto target = targetSlot->getBounds().toFloat();
-        const float endX = target.getX();
-        const float endY = target.getCentreY();
 
         for (const auto& tabInfo : group.tabs)
         {
@@ -1842,12 +1966,45 @@ void ParallelSplitComponent::drawNestedSplitOverlays(juce::Graphics& g)
             const auto source = sourceSlot->getBounds().toFloat();
             const float startX = source.getRight();
             const float startY = source.getCentreY();
-            if (endX <= startX)
-                continue;
 
-            SplitArrowButton::paintArrow(g, { startX, startY }, { endX, endY },
-                                          zoomLevel, colour,
-                                          tabInfo.slotIndex == group.activeSlotIndex);
+            for (int chainOffset = 0; chainOffset < group.chainCount; ++chainOffset)
+            {
+                const int targetVisualIndex = group.startVisualIndex + chainOffset;
+                if (targetVisualIndex < 0 || targetVisualIndex >= (int)chainSlots.size()
+                    || (*chainSlots[(size_t)targetVisualIndex]).size() <= 0)
+                    continue;
+                const auto& targetChainInfo = displayChains[(size_t)targetVisualIndex];
+                if (targetChainInfo.processor != group.activeProcessor)
+                    continue;
+
+                auto* targetSlot = (*chainSlots[(size_t)targetVisualIndex])[0];
+                if (!targetSlot) continue;
+
+                const auto target = targetSlot->getBounds().toFloat();
+                const float endX = target.getX();
+                const float endY = target.getCentreY();
+                if (endX <= startX)
+                    continue;
+
+                const bool useSplitFade = targetChainInfo.chainIndex > 0;
+                juce::Point<float> arrowStart { startX, startY };
+                if (useSplitFade)
+                {
+                    arrowStart = { target.getX() - juce::jmax(12.0f * zoomLevel, 28.0f * zoomLevel),
+                                   startY };
+                    const auto sourceChainBounds = headers[(size_t)group.sourceVisualIndex]->getBounds().toFloat();
+                    const auto exitEnd = juce::Point<float>(sourceChainBounds.getRight() + juce::jmax(10.0f * zoomLevel, 18.0f * zoomLevel),
+                                                            startY);
+                    paintSplitExitFade(g, { startX, startY }, exitEnd,
+                                       zoomLevel, colour,
+                                       tabInfo.slotIndex == group.activeSlotIndex);
+                }
+
+                SplitArrowButton::paintArrow(g, arrowStart, { endX, endY },
+                                              zoomLevel, colour,
+                                              tabInfo.slotIndex == group.activeSlotIndex,
+                                              true, useSplitFade);
+            }
         }
     }
 }
@@ -1947,9 +2104,20 @@ void ParallelSplitComponent::resized()
                     if (endX > startX)
                     {
                         arrow->setVisible(true);
-                        arrow->setArrow({ startX, source.getCentreY() }, { endX, endY },
+                        const auto& targetChainInfo = displayChains[(size_t)group.startVisualIndex];
+                        const bool useSplitFade = targetChainInfo.processor == group.activeProcessor
+                                               && targetChainInfo.chainIndex > 0;
+                        juce::Point<float> arrowStart { startX, source.getCentreY() };
+                        if (useSplitFade)
+                        {
+                            arrowStart = { target.getX() - juce::jmax(12.0f * zoomLevel, 28.0f * zoomLevel),
+                                           source.getCentreY() };
+                        }
+
+                        arrow->setArrow(arrowStart, { endX, endY },
                                         zoomLevel, getSplitGroupColour(group.splitGroupId),
-                                        tabInfo.slotIndex == group.activeSlotIndex);
+                                        tabInfo.slotIndex == group.activeSlotIndex,
+                                        true, useSplitFade);
                         ++buttonIndex;
                         continue;
                     }

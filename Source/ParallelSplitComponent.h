@@ -57,9 +57,10 @@ public:
     void setArrow(juce::Point<float> startInParent,
                   juce::Point<float> endInParent,
                   float zoom,
-                  juce::Colour colour,
-                  bool active,
-                  bool showEndSegment = true);
+                   juce::Colour colour,
+                   bool active,
+                   bool showEndSegment = true,
+                   bool useSplitFade = false);
     bool hitTest(int x, int y) override;
     void paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighted,
                      bool shouldDrawButtonAsDown) override;
@@ -72,9 +73,10 @@ public:
                            juce::Point<float> start,
                            juce::Point<float> end,
                            float zoom,
-                           juce::Colour colour,
-                           bool active,
-                           bool showEndSegment = true);
+                            juce::Colour colour,
+                            bool active,
+                            bool showEndSegment = true,
+                            bool useSplitFade = false);
 
 private:
     juce::Point<float> localStart;
@@ -83,6 +85,7 @@ private:
     juce::Colour arrowColour { juce::Colours::cyan };
     bool arrowActive = false;
     bool arrowShowEndSegment = true;
+    bool arrowUseSplitFade = false;
 };
 
 class ParallelChainSlotComponent : public juce::Component, public juce::FileDragAndDropTarget
@@ -246,6 +249,7 @@ public:
     int getTopInset() const { return topInset; }
     void setOutputFooterTop(int footerTopPixels);
     void setRootDisabledByAncestor(bool shouldDisable);
+    void setRootSourceSlotIndex(int slotIndex);
 
     // Sync all UI controls from processor data after a preset load
     void syncFromProcessor();
@@ -288,6 +292,7 @@ private:
         int chainCount = 0;
         int activeSlotIndex = -1;
         int splitGroupId = 0;
+        ParallelSplitProcessor* activeProcessor = nullptr;
         std::vector<NestedSplitTab> tabs;
     };
 
@@ -297,6 +302,7 @@ private:
     float zoomLevel = 1.0f;
     int topInset = 0;
     int outputFooterTop = -1;
+    int rootSourceSlotIndex = -1;
 
     std::vector<std::unique_ptr<ChainHeaderComponent>> headers;
     std::vector<std::unique_ptr<ChainFooterComponent>> footers;

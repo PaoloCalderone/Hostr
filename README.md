@@ -10,10 +10,10 @@
 A JUCE audio rack for building serial chains, parallel splits, and nested routing inside a single insert, without multiplying buses and tracks in your DAW.
 ## Download Installer
 
-- [Download the latest release](https://github.com/PaoloCalderone/Hostr/releases/tag/Hostr-v1.3.1)
-    - [macOS](https://github.com/PaoloCalderone/Hostr/releases/download/Hostr-v1.3.1/Hostr-MacOS-Arm.zip)
-    - [macOS Intel](https://github.com/PaoloCalderone/Hostr/releases/download/Hostr-v1.3.1/Hostr-MacOS-Intel.zip)
-    - [Windows](https://github.com/PaoloCalderone/Hostr/releases/download/Hostr-v1.3.1/HostrWindows.zip)
+- [Download the latest release](https://github.com/PaoloCalderone/Hostr/releases/tag/Hostr-v1.3.2)
+    - [macOS](https://github.com/PaoloCalderone/Hostr/releases/download/Hostr-v1.3.2/Hostr-MacOS-Arm.zip)
+    - [macOS Intel](https://github.com/PaoloCalderone/Hostr/releases/download/Hostr-v1.3.2/Hostr-MacOS-Intel.zip)
+    - [Windows](https://github.com/PaoloCalderone/Hostr/releases/download/Hostr-v1.3.2/HostrWindows.zip)
 
 ## Beta Testers Survey
 
@@ -35,7 +35,7 @@ If you try Hostr, I ask you to report any bugs by answering a few questions in t
 - Scan local plugin folders and cache known plugin metadata.
 - Switch between many visual skins.
 
-![Hostr parallel chains](assets/Hostr-v1.3.1-1.png)
+![Hostr parallel chains](assets/Hostr-v1.3.2-1.png)
 
 ## Hostr Audio Flow
 
@@ -44,10 +44,10 @@ Hostr keeps the signal path compact: the master rack can hold plugins or Paralle
 ## Installation
 
 1. Download the installer for your operating system from the selected folders.
-- [Download the latest release](https://github.com/PaoloCalderone/Hostr/releases/tag/Hostr-v1.3.1)
-    - [macOS](https://github.com/PaoloCalderone/Hostr/releases/download/Hostr-v1.3.1/Hostr-MacOS-Arm.zip)
-    - [macOS Intel](https://github.com/PaoloCalderone/Hostr/releases/download/Hostr-v1.3.1/Hostr-MacOS-Intel.zip)
-    - [Windows](https://github.com/PaoloCalderone/Hostr/releases/download/Hostr-v1.3.1/HostrWindows.zip)
+- [Download the latest release](https://github.com/PaoloCalderone/Hostr/releases/tag/Hostr-v1.3.2)
+    - [macOS](https://github.com/PaoloCalderone/Hostr/releases/download/Hostr-v1.3.2/Hostr-MacOS-Arm.zip)
+    - [macOS Intel](https://github.com/PaoloCalderone/Hostr/releases/download/Hostr-v1.3.2/Hostr-MacOS-Intel.zip)
+    - [Windows](https://github.com/PaoloCalderone/Hostr/releases/download/Hostr-v1.3.2/HostrWindows.zip)
 2. Close your DAW and any running audio plugin hosts.
 3. Run the installer for your operating system.
 4. Open your DAW and rescan plugins by selecting FULL RESCAN (CLEAR CACHE) from the menu.

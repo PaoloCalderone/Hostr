@@ -64,6 +64,7 @@ public:
     bool hitTest(int x, int y) override;
     void paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighted,
                      bool shouldDrawButtonAsDown) override;
+    void setClickThrough(bool shouldClickThrough) { clickThrough = shouldClickThrough; }
 
     static juce::Rectangle<float> getHitBounds(juce::Point<float> start,
                                                juce::Point<float> end,
@@ -86,6 +87,7 @@ private:
     bool arrowActive = false;
     bool arrowShowEndSegment = true;
     bool arrowUseSplitFade = false;
+    bool clickThrough = false;
 };
 
 class ParallelChainSlotComponent : public juce::Component, public juce::FileDragAndDropTarget

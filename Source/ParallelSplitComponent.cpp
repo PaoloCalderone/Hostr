@@ -415,6 +415,34 @@ void SplitArrowButton::paintArrow(juce::Graphics& g,
         return;
     }
 
+    if (std::abs(end.y - start.y) <= juce::jmax(0.5f, 1.0f * zoom))
+    {
+        juce::Path connector;
+        connector.startNewSubPath(start);
+        if (showEndSegment)
+            connector.lineTo(end.x - arrowSize, end.y);
+        else
+            connector.lineTo(end.x, start.y);
+
+        g.setColour(strokeColour);
+        g.strokePath(connector, strokeType);
+
+        if (showEndSegment)
+        {
+            juce::Path arrowHead;
+            arrowHead.startNewSubPath(end);
+            arrowHead.lineTo(end.x - arrowSize, end.y - arrowSize * 0.62f);
+            arrowHead.lineTo(end.x - arrowSize, end.y + arrowSize * 0.62f);
+            arrowHead.closeSubPath();
+            g.fillPath(arrowHead);
+        }
+
+        const float dotRadius = active ? juce::jmax(2.4f, 4.1f * zoom)
+                                       : juce::jmax(1.8f, 3.0f * zoom);
+        g.fillEllipse(start.x - dotRadius, start.y - dotRadius, dotRadius * 2.0f, dotRadius * 2.0f);
+        return;
+    }
+
     const float trunkX = start.x + juce::jlimit(8.0f * zoom,
                                                 juce::jmax(8.0f * zoom, availableW - arrowSize * 2.2f),
                                                 availableW * 0.46f);
@@ -479,6 +507,9 @@ static void paintSplitExitFade(juce::Graphics& g,
 
 bool SplitArrowButton::hitTest(int x, int y)
 {
+    if (clickThrough)
+        return false;
+
     if (localEnd.x <= localStart.x)
         return false;
 
@@ -1992,12 +2023,18 @@ void ParallelSplitComponent::drawNestedSplitOverlays(juce::Graphics& g)
                 {
                     arrowStart = { target.getX() - juce::jmax(12.0f * zoomLevel, 28.0f * zoomLevel),
                                    startY };
-                    const auto sourceChainBounds = headers[(size_t)group.sourceVisualIndex]->getBounds().toFloat();
-                    const auto exitEnd = juce::Point<float>(sourceChainBounds.getRight() + juce::jmax(10.0f * zoomLevel, 18.0f * zoomLevel),
-                                                            startY);
-                    paintSplitExitFade(g, { startX, startY }, exitEnd,
-                                       zoomLevel, colour,
-                                       tabInfo.slotIndex == group.activeSlotIndex);
+                    const bool showExitFade = tabInfo.processor == group.activeProcessor
+                                           && tabInfo.processor != nullptr
+                                           && tabInfo.processor->getNumChains() > 1;
+                    if (showExitFade)
+                    {
+                        const auto sourceChainBounds = headers[(size_t)group.sourceVisualIndex]->getBounds().toFloat();
+                        const auto exitEnd = juce::Point<float>(sourceChainBounds.getRight() + juce::jmax(10.0f * zoomLevel, 18.0f * zoomLevel),
+                                                                startY);
+                        paintSplitExitFade(g, { startX, startY }, exitEnd,
+                                           zoomLevel, colour,
+                                           tabInfo.slotIndex == group.activeSlotIndex);
+                    }
                 }
 
                 SplitArrowButton::paintArrow(g, arrowStart, { endX, endY },

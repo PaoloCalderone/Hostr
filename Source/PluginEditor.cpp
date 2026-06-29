@@ -3732,6 +3732,7 @@ void PluginEditor::resized()
             {
                 auto fadeArrow = std::make_unique<SplitArrowButton>();
                 fadeArrow->setInterceptsMouseClicks(false, false);
+                fadeArrow->setClickThrough(true);
 
                 const float fadeLength = juce::jmax(1.0f,
                                                     (float)(masterX + masterW)

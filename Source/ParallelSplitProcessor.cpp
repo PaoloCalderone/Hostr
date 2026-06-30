@@ -4,6 +4,9 @@
 #include "ParallelSplitProcessor.h"
 #include "PluginSearchDialog.h"
 
+#include <algorithm>
+#include <functional>
+
 static constexpr float kParallelProcessorGainMinDb = -100.0f;
 static constexpr float kParallelProcessorGainMaxDb =   24.0f;
 static constexpr float kParallelProcessorMinusInfThresholdDb = -99.9f;
@@ -338,14 +341,67 @@ void ParallelSplitProcessor::removeChain(int index)
 
 int ParallelSplitProcessor::getTotalParallelSplitCount() const
 {
-    int total = 1;
-    for (int c = 0; c < getNumChains(); ++c)
-        for (const auto& slot : chains[(size_t)c].slots)
-            if (slot.valid
-                && slot.type == ChainSlotType::ParallelSplit
-                && slot.parallelProcessor)
-                total += slot.parallelProcessor->getTotalParallelSplitCount();
-    return total;
+    std::vector<const ParallelSplitProcessor*> visited;
+    std::function<int(const ParallelSplitProcessor*, int)> countSplit =
+        [&](const ParallelSplitProcessor* split, int depth) -> int
+    {
+        if (split == nullptr || depth > maxNestedSplitDepth)
+            return 0;
+        if (std::find(visited.begin(), visited.end(), split) != visited.end())
+            return 0;
+
+        visited.push_back(split);
+        int total = 1;
+        for (int c = 0; c < split->getNumChains(); ++c)
+            for (const auto& slot : split->getChain(c).slots)
+                if (slot.valid
+                    && slot.type == ChainSlotType::ParallelSplit
+                    && slot.parallelProcessor)
+                    total += countSplit(slot.parallelProcessor, depth + 1);
+        visited.pop_back();
+        return total;
+    };
+
+    return countSplit(this, 0);
+}
+
+bool ParallelSplitProcessor::hasOutputOverload() const
+{
+    std::vector<const ParallelSplitProcessor*> visited { this };
+    return hasOutputOverload(visited, 0);
+}
+
+bool ParallelSplitProcessor::hasOutputOverload(std::vector<const ParallelSplitProcessor*>& visited,
+                                               int depth) const
+{
+    if (depth > maxNestedSplitDepth)
+        return false;
+
+    for (int i = 0; i < getNumChains(); ++i)
+    {
+        const auto& chain = chains[(size_t)i];
+        if (chain.outLevelL >= 0.0f || chain.outLevelR >= 0.0f)
+            return true;
+
+        for (const auto& slot : chain.slots)
+        {
+            if (!slot.valid
+                || slot.type != ChainSlotType::ParallelSplit
+                || slot.parallelProcessor == nullptr)
+                continue;
+
+            if (std::find(visited.begin(), visited.end(), slot.parallelProcessor) != visited.end())
+                continue;
+
+            visited.push_back(slot.parallelProcessor);
+            const bool childOverloaded = slot.parallelProcessor->hasOutputOverload(visited, depth + 1);
+            visited.pop_back();
+            if (childOverloaded)
+                return true;
+        }
+    }
+
+    return false;
 }
 
 void ParallelSplitProcessor::ensureChainCount(int count)
@@ -374,6 +430,12 @@ void ParallelSplitProcessor::ensureChainCount(int count)
             chain.chainGraph->prepareToPlay(currentSampleRate, currentBlockSize);
         }
     }
+}
+
+void ParallelSplitProcessor::ensureSlotCountForIndex(ParallelChainData& chain, int slot)
+{
+    if (slot >= 0 && slot >= (int)chain.slots.size())
+        chain.slots.resize((size_t)slot + 1);
 }
 
 void ParallelSplitProcessor::initializeChain(ParallelChainData& chain)
@@ -450,7 +512,7 @@ void ParallelSplitProcessor::updateChainConnections(ParallelChainData& chain)
         chain.chainGraph->removeConnection(c);
 
     juce::AudioProcessorGraph::Node::Ptr last = chain.inputNode;
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < (int)chain.slots.size(); ++i)
     {
         auto& sl = chain.slots[i];
         if (!sl.valid || !sl.node || sl.bypassed) continue;
@@ -470,17 +532,33 @@ void ParallelSplitProcessor::updateChainConnections(ParallelChainData& chain)
 
 int ParallelSplitProcessor::getChainLatency(const ParallelChainData& chain) const
 {
+    std::vector<const ParallelSplitProcessor*> visited { this };
+    return getChainLatency(chain, visited, 0);
+}
+
+int ParallelSplitProcessor::getChainLatency(const ParallelChainData& chain,
+                                            std::vector<const ParallelSplitProcessor*>& visited,
+                                            int depth) const
+{
     int total = 0;
-    for (int i = 0; i < 8; ++i)
+    if (depth > maxNestedSplitDepth)
+        return total;
+
+    for (int i = 0; i < (int)chain.slots.size(); ++i)
     {
         const auto& sl = chain.slots[i];
         if (!sl.valid || !sl.node || sl.bypassed) continue;
         if (sl.type == ChainSlotType::ParallelSplit && sl.parallelProcessor)
         {
+            if (std::find(visited.begin(), visited.end(), sl.parallelProcessor) != visited.end())
+                continue;
+
+            visited.push_back(sl.parallelProcessor);
             int nestedMax = 0;
             for (int c = 0; c < sl.parallelProcessor->getNumChains(); ++c)
                 nestedMax = juce::jmax(nestedMax,
-                    sl.parallelProcessor->getChainLatency(sl.parallelProcessor->getChain(c)));
+                    sl.parallelProcessor->getChainLatency(sl.parallelProcessor->getChain(c), visited, depth + 1));
+            visited.pop_back();
             total += nestedMax;
         }
         else if (auto* proc = sl.node->getProcessor())
@@ -571,7 +649,8 @@ void ParallelSplitProcessor::loadPluginInChain(ParallelChainData& chain, int slo
                                                int uniqueId,
                                                bool openEditor)
 {
-    if (slot < 0 || slot >= 8 || !chain.chainGraph) return;
+    if (slot < 0 || !chain.chainGraph) return;
+    ensureSlotCountForIndex(chain, slot);
 
     if (proc)
     {
@@ -606,7 +685,7 @@ void ParallelSplitProcessor::loadPluginInChain(ParallelChainData& chain, int slo
 
 void ParallelSplitProcessor::removePluginFromChain(ParallelChainData& chain, int slot)
 {
-    if (slot < 0 || slot >= 8 || !chain.chainGraph) return;
+    if (slot < 0 || slot >= (int)chain.slots.size() || !chain.chainGraph) return;
     auto& sl = chain.slots[slot];
 
     if (sl.parallelProcessor != nullptr)
@@ -651,7 +730,8 @@ void ParallelSplitProcessor::closeAllPluginWindows()
 
 void ParallelSplitProcessor::createParallelSplitInChain(ParallelChainData& chain, int slot)
 {
-    if (slot < 0 || slot >= 8 || !chain.chainGraph) return;
+    if (slot < 0 || !chain.chainGraph) return;
+    ensureSlotCountForIndex(chain, slot);
     int chainSplitCount = 0;
     for (const auto& slotInfo : chain.slots)
         if (slotInfo.valid && slotInfo.type == ChainSlotType::ParallelSplit)
@@ -687,7 +767,7 @@ void ParallelSplitProcessor::createParallelSplitInChain(ParallelChainData& chain
 
 void ParallelSplitProcessor::setSlotBypassed(ParallelChainData& chain, int slot, bool bypass)
 {
-    if (slot < 0 || slot >= 8) return;
+    if (slot < 0 || slot >= (int)chain.slots.size()) return;
     chain.slots[slot].bypassed = bypass;
     updateChainConnections(chain);
 }
@@ -695,7 +775,7 @@ void ParallelSplitProcessor::setSlotBypassed(ParallelChainData& chain, int slot,
 void ParallelSplitProcessor::showPluginGUI(ParallelChainData& chain, int slot)
 {
     PluginSearchDialog::dismissActive();
-    if (slot < 0 || slot >= 8) return;
+    if (slot < 0 || slot >= (int)chain.slots.size()) return;
     auto& sl = chain.slots[slot];
     if (!sl.valid || !sl.node || sl.type == ChainSlotType::ParallelSplit) return;
     auto* proc = sl.node->getProcessor();
@@ -721,7 +801,8 @@ void ParallelSplitProcessor::showPluginGUI(ParallelChainData& chain, int slot)
 
 void ParallelSplitProcessor::moveOrSwapInChain(ParallelChainData& chain, int src, int dst)
 {
-    if (src < 0 || src >= 8 || dst < 0 || dst >= 8 || src == dst) return;
+    if (src < 0 || dst < 0 || src >= (int)chain.slots.size() || src == dst) return;
+    ensureSlotCountForIndex(chain, dst);
     if (!chain.slots[src].valid) return;
     if (chain.slots[dst].valid)
     {

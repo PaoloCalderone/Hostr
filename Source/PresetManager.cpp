@@ -260,7 +260,7 @@ juce::XmlElement* PresetManager::createPresetXml(const juce::String& presetName)
                     chainEl->setAttribute("inputGainDb", (double)clampPresetKnobDb(chain.inputGainDb));
                     chainEl->setAttribute("outputVolDb", (double)clampPresetKnobDb(chain.outputVolDb));
 
-                    for (int s = 0; s < 8; ++s)
+                    for (int s = 0; s < (int)chain.slots.size(); ++s)
                     {
                         const auto& cslot = chain.slots[s];
                         if (!cslot.valid) continue;
@@ -416,10 +416,21 @@ static bool splitTopologyMatches(const ParallelSplitProcessor& split, const juce
             return false;
 
         const auto& chain = split.getChain(chainIndex);
-        for (int slotIndex = 0; slotIndex < 8; ++slotIndex)
-            if (!chainSlotTopologyMatches(chain.slots[(size_t)slotIndex],
+        int wantedSlotCount = (int)chain.slots.size();
+        for (auto* slotEl : chainEl->getChildIterator())
+            if (slotEl != nullptr && slotEl->getTagName() == "Slot")
+                wantedSlotCount = juce::jmax(wantedSlotCount,
+                                             slotEl->getIntAttribute("index", wantedSlotCount) + 1);
+
+        for (int slotIndex = 0; slotIndex < wantedSlotCount; ++slotIndex)
+        {
+            const ParallelSplitProcessor::ChainSlotInfo emptySlot;
+            const auto& slotInfo = slotIndex < (int)chain.slots.size()
+                ? chain.slots[(size_t)slotIndex] : emptySlot;
+            if (!chainSlotTopologyMatches(slotInfo,
                                           findIndexedChild(chainEl, "Slot", slotIndex)))
                 return false;
+        }
     }
 
     return true;
@@ -509,12 +520,16 @@ static void applySplitInPlace(ParallelSplitProcessor& split, const juce::XmlElem
         chain.inputGainDb = clampPresetKnobDb((float)chainEl->getDoubleAttribute("inputGainDb", 0.0));
         chain.outputVolDb = clampPresetKnobDb((float)chainEl->getDoubleAttribute("outputVolDb", 0.0));
 
-        for (int slotIndex = 0; slotIndex < 8; ++slotIndex)
+        for (auto* slotEl : chainEl->getChildIterator())
         {
-            const auto* slotEl = findIndexedChild(chainEl, "Slot", slotIndex);
-            if (slotEl == nullptr)
+            if (slotEl == nullptr || slotEl->getTagName() != "Slot")
                 continue;
 
+            const int slotIndex = slotEl->getIntAttribute("index", -1);
+            if (slotIndex < 0)
+                continue;
+
+            split.ensureSlotCountForIndex(chain, slotIndex);
             auto& slot = chain.slots[(size_t)slotIndex];
             const bool bypassed = slotEl->getBoolAttribute("bypassed", false);
 
@@ -1042,7 +1057,8 @@ bool PresetManager::applyPresetXml(const juce::XmlElement& xml)
 
                             int  csIdx  = cslotEl->getIntAttribute("index", -1);
                             bool csbyp  = cslotEl->getBoolAttribute("bypassed", false);
-                            if (csIdx < 0 || csIdx >= 8) continue;
+                            if (csIdx < 0) continue;
+                            split.ensureSlotCountForIndex(*chainData, csIdx);
 
                             if (cslotEl->getStringAttribute("type") == "ParallelSplit")
                             {

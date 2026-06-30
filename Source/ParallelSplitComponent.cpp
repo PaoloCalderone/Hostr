@@ -171,6 +171,15 @@ static int commonGuiKnobSize(float zoom)
     return juce::jmax(20, juce::roundToInt(45.0f * zoom));
 }
 
+static int getVisibleParallelSlotCount(const ParallelSplitProcessor::ParallelChainData& chain)
+{
+    int count = ParallelSplitProcessor::defaultSlotCount;
+    for (int i = 0; i < (int)chain.slots.size(); ++i)
+        if (chain.slots[(size_t)i].valid)
+            count = juce::jmax(count, i + 2);
+    return count;
+}
+
 static juce::NormalisableRange<double> outputKnobDbRange()
 {
     return { (double)kGainMinDb, (double)kGainMaxDb,
@@ -209,10 +218,12 @@ juce::Colour ParallelSplitComponent::getSplitGroupColour(int splitGroupId)
     static constexpr juce::uint32 colours[] =
     {
         0xffff8246, 0xffb79cff, 0xff36ff98, 0xffffdf58,
-        0xffff5ba0, 0xffc55cff, 0xff43e6ff, 0xffff8246
+        0xffff5ba0, 0xffc55cff, 0xff43e6ff, 0xff7fd36b
     };
 
-    return juce::Colour(colours[(size_t)juce::jlimit(0, 7, splitGroupId % 8)]);
+    constexpr int colourCount = (int)(sizeof(colours) / sizeof(colours[0]));
+    const int wrappedIndex = ((splitGroupId % colourCount) + colourCount) % colourCount;
+    return juce::Colour(colours[(size_t)wrappedIndex]);
 }
 
 static std::uintptr_t nestedSplitGroupKey(ParallelSplitProcessor* owner, int chainIndex)
@@ -631,8 +642,9 @@ void ParallelChainSlotComponent::paint(juce::Graphics& g)
     if (bounds.isEmpty() || !parallelProcessor) return;
 
     auto& chain = parallelProcessor->getChain(chainIndex);
-    bool isOccupied = chain.slots[slotIndex].valid;
-    bool isBypassed = chain.slots[slotIndex].bypassed;
+    if (slotIndex < 0 || slotIndex >= (int)chain.slots.size()) return;
+    bool isOccupied = chain.slots[(size_t)slotIndex].valid;
+    bool isBypassed = chain.slots[(size_t)slotIndex].bypassed;
     const bool effectivelyDisabled = disabledByAncestor || chain.muted;
 
     // Identico al master: cornerSize proporzionale all'altezza
@@ -721,7 +733,8 @@ void ParallelChainSlotComponent::mouseDown(const juce::MouseEvent& e)
     if (!parallelProcessor || !pluginProcessor) return;
 
     auto& chain = parallelProcessor->getChain(chainIndex);
-    bool isOccupied = chain.slots[slotIndex].valid;
+    if (slotIndex < 0 || slotIndex >= (int)chain.slots.size()) return;
+    bool isOccupied = chain.slots[(size_t)slotIndex].valid;
 
     if (isOccupied &&
         getRemoveBtnBounds().contains(e.getPosition()) &&
@@ -889,7 +902,8 @@ void ParallelChainSlotComponent::showPluginMenu()
     if (!parallelProcessor || !pluginProcessor) return;
 
     auto& chain = parallelProcessor->getChain(chainIndex);
-    bool isOccupied = chain.slots[slotIndex].valid;
+    if (slotIndex < 0 || slotIndex >= (int)chain.slots.size()) return;
+    bool isOccupied = chain.slots[(size_t)slotIndex].valid;
 
     const bool isParallelSplit = isOccupied
         && chain.slots[slotIndex].type == ParallelSplitProcessor::ChainSlotType::ParallelSplit;
@@ -1035,7 +1049,8 @@ void ParallelChainSlotComponent::updateState()
 {
     if (!parallelProcessor) return;
     auto& chain = parallelProcessor->getChain(chainIndex);
-    showRemove = chain.slots[slotIndex].valid;
+    showRemove = slotIndex >= 0 && slotIndex < (int)chain.slots.size()
+              && chain.slots[(size_t)slotIndex].valid;
     repaint();
 }
 
@@ -1603,12 +1618,19 @@ void ParallelSplitComponent::rebuildChainComponents()
 
     std::vector<DisplayChain> flattened;
     std::vector<NestedSplitGroup> groups;
+    std::vector<ParallelSplitProcessor*> visitedSplits;
     int nextSplitGroupId = 1;
 
     std::function<void(ParallelSplitProcessor*, int, int, bool)> appendSplit =
         [&](ParallelSplitProcessor* split, int depth, int splitGroupId, bool disabledByAncestor)
     {
         if (!split) return;
+        if (depth > ParallelSplitProcessor::maxNestedSplitDepth)
+            return;
+        if (std::find(visitedSplits.begin(), visitedSplits.end(), split) != visitedSplits.end())
+            return;
+
+        visitedSplits.push_back(split);
         for (int c = 0; c < split->getNumChains(); ++c)
         {
             const int sourceVisualIndex = (int)flattened.size();
@@ -1665,6 +1687,7 @@ void ParallelSplitComponent::rebuildChainComponents()
                 groups.push_back(std::move(group));
             }
         }
+        visitedSplits.pop_back();
     };
     appendSplit(parallelProcessor, 0, 0, rootDisabledByAncestor);
 
@@ -1740,7 +1763,10 @@ void ParallelSplitComponent::rebuildChainComponents()
         footers.push_back(std::move(footer));
 
         auto slotsForChain = std::make_unique<juce::OwnedArray<ParallelChainSlotComponent>>();
-        for (int s = 0; s < 8; ++s)
+        auto& visibleChain = proc->getChain(chainIdx);
+        const int visibleSlotCount = getVisibleParallelSlotCount(visibleChain);
+        proc->ensureSlotCountForIndex(visibleChain, visibleSlotCount - 1);
+        for (int s = 0; s < visibleSlotCount; ++s)
         {
             auto* slot = new ParallelChainSlotComponent(proc, pluginProcessor, chainIdx, s);
             slot->setDisabledByAncestor(disabledByAncestor);
@@ -1847,14 +1873,17 @@ void ParallelSplitComponent::refreshChainSlots(int chainIdx)
     auto& arr   = *chainSlots[(size_t)chainIdx];
     for (auto* s : arr)
     {
-        s->setRemoveBtnVisible(chain.slots[s->getSlotIndex()].valid);
+        const int slotIndex = s->getSlotIndex();
+        s->setRemoveBtnVisible(slotIndex >= 0 && slotIndex < (int)chain.slots.size()
+                               && chain.slots[(size_t)slotIndex].valid);
         s->repaint();
     }
 }
 
 void ParallelSplitComponent::updateSlotState(int chainIdx, int slotIdx)
 {
-    if (chainIdx >= 0 && chainIdx < (int)chainSlots.size() && slotIdx >= 0 && slotIdx < 8)
+    if (chainIdx >= 0 && chainIdx < (int)chainSlots.size()
+        && slotIdx >= 0 && slotIdx < (*chainSlots[(size_t)chainIdx]).size())
         (*chainSlots[(size_t)chainIdx])[slotIdx]->updateState();
 }
 
@@ -1901,7 +1930,7 @@ void ParallelSplitComponent::setRootDisabledByAncestor(bool shouldDisable)
 
 void ParallelSplitComponent::setRootSourceSlotIndex(int slotIndex)
 {
-    const int clamped = (slotIndex >= 0 && slotIndex < 8) ? slotIndex : -1;
+    const int clamped = slotIndex >= 0 ? slotIndex : -1;
     if (rootSourceSlotIndex == clamped)
         return;
 
@@ -1948,7 +1977,7 @@ void ParallelSplitComponent::paintOverChildren(juce::Graphics& g)
 
 void ParallelSplitComponent::drawNestedSplitOverlays(juce::Graphics& g)
 {
-    if (parallelProcessor != nullptr && rootSourceSlotIndex >= 0 && rootSourceSlotIndex < 8)
+    if (parallelProcessor != nullptr && rootSourceSlotIndex >= 0)
     {
         const auto colour = getSplitGroupColour(0);
         for (int targetVisualIndex = 0; targetVisualIndex < (int)chainSlots.size(); ++targetVisualIndex)
@@ -1981,14 +2010,15 @@ void ParallelSplitComponent::drawNestedSplitOverlays(juce::Graphics& g)
     {
         if (group.sourceVisualIndex < 0 || group.sourceVisualIndex >= (int)chainSlots.size()
             || group.startVisualIndex < 0 || group.startVisualIndex >= (int)headers.size()
-            || group.sourceSlotIndex < 0 || group.sourceSlotIndex >= 8)
+            || group.sourceSlotIndex < 0)
             continue;
 
         const auto colour = getSplitGroupColour(group.splitGroupId);
 
         for (const auto& tabInfo : group.tabs)
         {
-            if (tabInfo.slotIndex < 0 || tabInfo.slotIndex >= 8)
+            if (tabInfo.slotIndex < 0
+                || tabInfo.slotIndex >= (*chainSlots[(size_t)group.sourceVisualIndex]).size())
                 continue;
 
             auto* sourceSlot = (*chainSlots[(size_t)group.sourceVisualIndex])[tabInfo.slotIndex];
@@ -2059,7 +2089,10 @@ void ParallelSplitComponent::resized()
     const int slotPad    = (int)(35.0f * z);
     const int headerGap  = (int)(10.0f * z);
     const int sepW       = 2;
-    const int totalSlotH = 8 * slotH + 7 * slotGap;
+    int maxSlotCount = ParallelSplitProcessor::defaultSlotCount;
+    for (const auto& arr : chainSlots)
+        maxSlotCount = juce::jmax(maxSlotCount, arr != nullptr ? arr->size() : 0);
+    const int totalSlotH = maxSlotCount * slotH + juce::jmax(0, maxSlotCount - 1) * slotGap;
 
     const int outerPad = 0;
     const int topPad   = topInset;
@@ -2088,7 +2121,7 @@ void ParallelSplitComponent::resized()
         footers[(size_t)c]->setCommonKnobSize(commonKnobSize);
 
         headers[(size_t)c]->setBounds(x, topPad, colW, headerH);
-        for (int i = 0; i < 8; ++i)
+        for (int i = 0; i < (*chainSlots[(size_t)c]).size(); ++i)
         {
             int y = slotsTop + i * (slotH + slotGap);
             (*chainSlots[(size_t)c])[i]->setBounds(x + slotPad, y,
@@ -2131,7 +2164,8 @@ void ParallelSplitComponent::resized()
         {
             const auto& tabInfo = group.tabs[i];
             auto* arrow = nestedArrowButtons[(size_t)buttonIndex].get();
-            if (tabInfo.slotIndex >= 0 && tabInfo.slotIndex < 8)
+            if (tabInfo.slotIndex >= 0
+                && tabInfo.slotIndex < (*chainSlots[(size_t)group.sourceVisualIndex]).size())
             {
                 auto* sourceSlot = (*chainSlots[(size_t)group.sourceVisualIndex])[tabInfo.slotIndex];
                 if (sourceSlot != nullptr)

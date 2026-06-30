@@ -213,6 +213,7 @@ public:
     void mouseMove(const juce::MouseEvent& e) override;
     void mouseExit(const juce::MouseEvent& e) override;
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+    bool handleHorizontalWheel(const juce::MouseWheelDetails& wheel, bool forceHorizontal);
 
     int rebuild(PluginProcessor& proc);
     int getActiveSlotIndex() const { return activeSlotIndex; }

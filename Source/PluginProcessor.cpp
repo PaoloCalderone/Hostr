@@ -1448,6 +1448,77 @@ juce::String PluginProcessor::getMacroTargetPathForSplit(const ParallelSplitProc
     return {};
 }
 
+bool PluginProcessor::canMoveParallelToParallel(ParallelSplitProcessor* srcParallel,
+                                                int srcChainIndex, int srcSlotIndex,
+                                                ParallelSplitProcessor* dstParallel,
+                                                int dstChainIndex, int dstSlotIndex) const
+{
+    if (srcParallel == nullptr || dstParallel == nullptr)
+        return false;
+    if (srcChainIndex < 0 || srcChainIndex >= srcParallel->getNumChains()
+        || dstChainIndex < 0 || dstChainIndex >= dstParallel->getNumChains()
+        || srcSlotIndex < 0
+        || dstSlotIndex < 0)
+        return false;
+    if (srcParallel == dstParallel && srcChainIndex == dstChainIndex && srcSlotIndex == dstSlotIndex)
+        return false;
+
+    const auto& srcChain = srcParallel->getChain(srcChainIndex);
+    if (srcSlotIndex >= (int)srcChain.slots.size())
+        return false;
+    const auto& srcSlot = srcChain.slots[(size_t)srcSlotIndex];
+    if (!srcSlot.valid)
+        return false;
+    if (srcSlot.type != ParallelSplitProcessor::ChainSlotType::ParallelSplit)
+        return true;
+    if (srcSlot.parallelProcessor == nullptr)
+        return false;
+
+    const auto sourcePath = getMacroTargetPathForSplit(srcParallel);
+    const auto movedSplitPath = sourcePath.isNotEmpty()
+        ? sourcePath + "/C" + juce::String(srcChainIndex) + "/S" + juce::String(srcSlotIndex)
+        : juce::String();
+    const auto destSplitPath = getMacroTargetPathForSplit(dstParallel);
+    const auto destSlotPath = destSplitPath.isNotEmpty()
+        ? destSplitPath + "/C" + juce::String(dstChainIndex) + "/S" + juce::String(dstSlotIndex)
+        : juce::String();
+
+    if (movedSplitPath.isEmpty() || destSplitPath.isEmpty() || destSlotPath.isEmpty())
+        return false;
+    if (sourcePath == destSlotPath || sourcePath.startsWith(destSlotPath + "/"))
+        return false;
+
+    return destSplitPath != movedSplitPath
+        && !destSplitPath.startsWith(movedSplitPath + "/");
+}
+
+bool PluginProcessor::canMoveMasterToParallel(int masterSlot,
+                                              ParallelSplitProcessor* destParallel,
+                                              int destChainIndex, int destSlotIndex) const
+{
+    if (masterSlot < 0 || masterSlot >= 8 || destParallel == nullptr)
+        return false;
+    if (destChainIndex < 0 || destChainIndex >= destParallel->getNumChains()
+        || destSlotIndex < 0)
+        return false;
+
+    const auto& src = pluginSlots[(size_t)masterSlot];
+    if (!src.isValid)
+        return false;
+    if (src.type != SlotType::ParallelSplit)
+        return true;
+    if (src.parallelProcessor == nullptr)
+        return false;
+
+    const auto sourcePath = "M" + juce::String(masterSlot);
+    const auto destSplitPath = getMacroTargetPathForSplit(destParallel);
+    if (destSplitPath.isEmpty())
+        return false;
+
+    return destSplitPath != sourcePath
+        && !destSplitPath.startsWith(sourcePath + "/");
+}
+
 void PluginProcessor::removeMacroMappingsForTargetPath(const juce::String& targetPath, bool includeChildren)
 {
     if (targetPath.isEmpty())
@@ -2599,9 +2670,12 @@ void PluginProcessor::moveFromMasterToParallel(int masterSlot,
     if (masterSlot < 0 || masterSlot >= 8 || !destParallel) return;
     ScopedProcessingSuspender suspend(*this);
     auto& src = pluginSlots[masterSlot];
-    if (!src.isValid || src.type != SlotType::Plugin || !src.node) return;
+    if (!src.isValid || !src.node) return;
+    if (!canMoveMasterToParallel(masterSlot, destParallel, destChainIndex, destSlotIndex))
+        return;
 
     auto& destChain = destParallel->getChain(destChainIndex);
+    destParallel->ensureSlotCountForIndex(destChain, destSlotIndex);
     const auto sourcePath = "M" + juce::String(masterSlot);
     const auto destSplitPath = getMacroTargetPathForSplit(destParallel);
     const auto destPath = destSplitPath.isNotEmpty()
@@ -2610,6 +2684,56 @@ void PluginProcessor::moveFromMasterToParallel(int masterSlot,
     if (destPath.isNotEmpty() && destChain.slots[(size_t)destSlotIndex].valid)
         removeMacroMappingsForTargetPath(destPath,
             destChain.slots[(size_t)destSlotIndex].type == ParallelSplitProcessor::ChainSlotType::ParallelSplit);
+
+    if (src.type == SlotType::ParallelSplit)
+    {
+        if (src.parallelProcessor == nullptr || !src.parallelSplitOwner)
+            return;
+
+        if (destChain.slots[(size_t)destSlotIndex].valid)
+            destParallel->removePluginFromChain(destChain, destSlotIndex);
+
+        if (destPath.isNotEmpty())
+            remapMacroTargetPaths(sourcePath, destPath, false);
+
+        auto nestedOwner = std::move(src.parallelSplitOwner);
+        auto* nestedRaw = nestedOwner.get();
+        if (src.node)
+            mainGraph->removeNode(src.node->nodeID);
+
+        auto& dst = destChain.slots[(size_t)destSlotIndex];
+        dst.node = destChain.chainGraph->addNode(std::make_unique<NestedParallelSplitGraphProcessor>(nestedRaw));
+        dst.name = "Parallel Split";
+        dst.pluginFormat.clear();
+        dst.fileOrIdentifier.clear();
+        dst.uniqueId = 0;
+        dst.valid = true;
+        dst.bypassed = src.bypassed;
+        dst.type = ParallelSplitProcessor::ChainSlotType::ParallelSplit;
+        dst.parallelProcessor = nestedRaw;
+        dst.parallelSplitOwner = std::move(nestedOwner);
+        if (dst.node)
+            dst.node->setBypassed(dst.bypassed);
+
+        src.node = nullptr;
+        src.isValid = false;
+        src.name.clear();
+        src.pluginFormat.clear();
+        src.fileOrIdentifier.clear();
+        src.uniqueId = 0;
+        src.bypassed = false;
+        src.type = SlotType::Empty;
+        src.parallelProcessor = nullptr;
+
+        updateGraphConnections();
+        destParallel->updateChainConnections(destChain);
+        if (getSampleRate() > 0.0 && getBlockSize() > 0)
+            destParallel->prepareToPlay(getSampleRate(), getBlockSize());
+        return;
+    }
+
+    if (src.type != SlotType::Plugin)
+        return;
 
     // Save name and bypassed before removing
     juce::String name     = src.name;
@@ -2668,7 +2792,11 @@ void PluginProcessor::moveFromParallelToMaster(ParallelSplitProcessor* srcParall
 {
     if (!srcParallel || masterSlot < 0 || masterSlot >= 8) return;
     ScopedProcessingSuspender suspend(*this);
+    if (srcChainIndex < 0 || srcChainIndex >= srcParallel->getNumChains())
+        return;
     auto& srcChain = srcParallel->getChain(srcChainIndex);
+    if (srcSlotIndex < 0 || srcSlotIndex >= (int)srcChain.slots.size())
+        return;
     const auto sourceSplitPath = getMacroTargetPathForSplit(srcParallel);
     const auto sourcePath = sourceSplitPath.isNotEmpty()
         ? sourceSplitPath + "/C" + juce::String(srcChainIndex) + "/S" + juce::String(srcSlotIndex)
@@ -2677,7 +2805,58 @@ void PluginProcessor::moveFromParallelToMaster(ParallelSplitProcessor* srcParall
 
     auto& slot = srcChain.slots[srcSlotIndex];
     if (!slot.valid || !slot.node) return;
-    if (slot.type == ParallelSplitProcessor::ChainSlotType::ParallelSplit) return;
+    if (slot.type == ParallelSplitProcessor::ChainSlotType::ParallelSplit)
+    {
+        if (slot.parallelProcessor == nullptr || !slot.parallelSplitOwner)
+            return;
+        if (sourcePath.isEmpty() || sourcePath.startsWith(destPath + "/"))
+            return;
+
+        if (pluginSlots[masterSlot].isValid)
+            removeMacroMappingsForTargetPath(destPath, pluginSlots[masterSlot].type == SlotType::ParallelSplit);
+
+        auto nestedOwner = std::move(slot.parallelSplitOwner);
+        auto* nestedRaw = nestedOwner.get();
+        if (slot.node)
+            srcChain.chainGraph->removeNode(slot.node->nodeID);
+
+        if (pluginSlots[masterSlot].isValid)
+            removePlugin(masterSlot);
+
+        remapMacroTargetPaths(sourcePath, destPath, false);
+
+        auto node = mainGraph->addNode(std::make_unique<ParallelSplitGraphProcessor>(nestedRaw));
+        auto& dst = pluginSlots[(size_t)masterSlot];
+        dst.name = "Parallel Split";
+        dst.pluginFormat.clear();
+        dst.fileOrIdentifier.clear();
+        dst.uniqueId = 0;
+        dst.isValid = true;
+        dst.bypassed = slot.bypassed;
+        dst.type = SlotType::ParallelSplit;
+        dst.node = node;
+        dst.editorWindow.reset();
+        dst.parallelProcessor = nestedRaw;
+        dst.parallelSplitOwner = std::move(nestedOwner);
+        if (dst.node)
+            dst.node->setBypassed(dst.bypassed);
+
+        slot.node = nullptr;
+        slot.valid = false;
+        slot.bypassed = false;
+        slot.type = ParallelSplitProcessor::ChainSlotType::Empty;
+        slot.parallelProcessor = nullptr;
+        slot.name.clear();
+        slot.pluginFormat.clear();
+        slot.fileOrIdentifier.clear();
+        slot.uniqueId = 0;
+
+        srcParallel->updateChainConnections(srcChain);
+        updateGraphConnections();
+        if (getSampleRate() > 0.0 && getBlockSize() > 0)
+            nestedRaw->prepareToPlay(getSampleRate(), getBlockSize());
+        return;
+    }
 
     juce::String name     = slot.name;
     bool         bypassed = slot.bypassed;
@@ -2743,6 +2922,9 @@ void PluginProcessor::moveParallelToParallel(ParallelSplitProcessor* srcParallel
                                               int dstChainIndex, int dstSlotIndex)
 {
     if (!srcParallel || !dstParallel) return;
+    if (!canMoveParallelToParallel(srcParallel, srcChainIndex, srcSlotIndex,
+                                   dstParallel, dstChainIndex, dstSlotIndex))
+        return;
     ScopedProcessingSuspender suspend(*this);
 
     const auto srcSplitPath = getMacroTargetPathForSplit(srcParallel);
@@ -2758,6 +2940,7 @@ void PluginProcessor::moveParallelToParallel(ParallelSplitProcessor* srcParallel
     if (srcParallel == dstParallel && srcChainIndex == dstChainIndex)
     {
         auto& chain = srcParallel->getChain(srcChainIndex);
+        srcParallel->ensureSlotCountForIndex(chain, dstSlotIndex);
         const bool dstValid = chain.slots[(size_t)dstSlotIndex].valid;
         if (sourcePath.isNotEmpty() && destPath.isNotEmpty())
             remapMacroTargetPaths(sourcePath, destPath, dstValid);
@@ -2767,6 +2950,7 @@ void PluginProcessor::moveParallelToParallel(ParallelSplitProcessor* srcParallel
 
     auto& srcChain = srcParallel->getChain(srcChainIndex);
     auto& dstChain = dstParallel->getChain(dstChainIndex);
+    dstParallel->ensureSlotCountForIndex(dstChain, dstSlotIndex);
     if (destPath.isNotEmpty() && dstChain.slots[(size_t)dstSlotIndex].valid)
         removeMacroMappingsForTargetPath(destPath,
             dstChain.slots[(size_t)dstSlotIndex].type == ParallelSplitProcessor::ChainSlotType::ParallelSplit);
@@ -2795,6 +2979,8 @@ void PluginProcessor::moveParallelToParallel(ParallelSplitProcessor* srcParallel
         dst.type = ParallelSplitProcessor::ChainSlotType::ParallelSplit;
         dst.parallelProcessor = nestedRaw;
         dst.parallelSplitOwner = std::move(nestedOwner);
+        if (dst.node)
+            dst.node->setBypassed(dst.bypassed);
 
         slot.node = nullptr;
         slot.valid = false;
@@ -2805,6 +2991,8 @@ void PluginProcessor::moveParallelToParallel(ParallelSplitProcessor* srcParallel
 
         srcParallel->updateChainConnections(srcChain);
         dstParallel->updateChainConnections(dstChain);
+        if (getSampleRate() > 0.0 && getBlockSize() > 0)
+            dstParallel->prepareToPlay(getSampleRate(), getBlockSize());
         return;
     }
 

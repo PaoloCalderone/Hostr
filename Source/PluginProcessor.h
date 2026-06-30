@@ -66,6 +66,9 @@ public:
     void moveFromMasterToParallel(int masterSlot,
                                   ParallelSplitProcessor* destParallel,
                                   int destChainIndex, int destSlotIndex);
+    bool canMoveMasterToParallel(int masterSlot,
+                                 ParallelSplitProcessor* destParallel,
+                                 int destChainIndex, int destSlotIndex) const;
     void moveFromParallelToMaster(ParallelSplitProcessor* srcParallel,
                                   int srcChainIndex, int srcSlotIndex,
                                   int masterSlot);
@@ -73,6 +76,10 @@ public:
                                 int srcChainIndex, int srcSlotIndex,
                                 ParallelSplitProcessor* dstParallel,
                                 int dstChainIndex, int dstSlotIndex);
+    bool canMoveParallelToParallel(ParallelSplitProcessor* srcParallel,
+                                   int srcChainIndex, int srcSlotIndex,
+                                   ParallelSplitProcessor* dstParallel,
+                                   int dstChainIndex, int dstSlotIndex) const;
 
     // Parallel Split Specific
     void removePluginFromParallelSplit(juce::AudioProcessorGraph::Node& chain, int slotIndex);

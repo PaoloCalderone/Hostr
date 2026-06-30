@@ -14,6 +14,8 @@ class ParallelSplitProcessor
 {
 public:
     static constexpr int maxChains = std::numeric_limits<int>::max();
+    static constexpr int defaultSlotCount = 8;
+    static constexpr int maxNestedSplitDepth = 256;
 
     enum class ChainSlotType { Empty, Plugin, ParallelSplit };
 
@@ -73,7 +75,7 @@ public:
         juce::AudioProcessorGraph::Node::Ptr inputNode;
         juce::AudioProcessorGraph::Node::Ptr outputNode;
 
-        std::array<ChainSlotInfo, 8> slots;
+        std::vector<ChainSlotInfo> slots { (size_t)defaultSlotCount };
 
         AtomicFloatValue inputGainDb { 0.0f };   // -inf .. +24 dB (-100 dB represents -inf)
         AtomicFloatValue outputVolDb { 0.0f };   // -inf .. +24 dB (-100 dB represents -inf)
@@ -90,9 +92,9 @@ public:
         float inLevelR  = -100.0f;
         float level     = -100.0f;   // legacy pre-fader
 
-        bool         pluginValid   (int i) const { return slots[i].valid;   }
-        juce::String pluginName    (int i) const { return slots[i].name;    }
-        bool         pluginBypassed(int i) const { return slots[i].bypassed;}
+        bool         pluginValid   (int i) const { return i >= 0 && i < (int)slots.size() && slots[(size_t)i].valid; }
+        juce::String pluginName    (int i) const { return i >= 0 && i < (int)slots.size() ? slots[(size_t)i].name : juce::String{}; }
+        bool         pluginBypassed(int i) const { return i >= 0 && i < (int)slots.size() && slots[(size_t)i].bypassed; }
     };
 
     ParallelSplitProcessor(); // Builds a default active chain.
@@ -111,30 +113,14 @@ public:
     ParallelChainData* addChain();
     void removeChain(int index);
     void ensureChainCount(int count);
+    void ensureSlotCountForIndex(ParallelChainData& chain, int slot);
 
     ParallelChainData& getLeftChain()  { return getChain(0); }
     ParallelChainData& getRightChain() { return getChain(1); }
 
     float getLeftLevel()  const { return getChain(0).level; }
     float getRightLevel() const { return getChain(1).level; }
-    bool hasOutputOverload() const
-    {
-        for (int i = 0; i < getNumChains(); ++i)
-        {
-            const auto& chain = chains[(size_t)i];
-            if (chain.outLevelL >= 0.0f || chain.outLevelR >= 0.0f)
-                return true;
-
-            for (const auto& slot : chain.slots)
-                if (slot.valid
-                    && slot.type == ChainSlotType::ParallelSplit
-                    && slot.parallelProcessor != nullptr
-                    && slot.parallelProcessor->hasOutputOverload())
-                    return true;
-        }
-
-        return false;
-    }
+    bool hasOutputOverload() const;
 
 // Calculate the total latency of a chain in samples
     int  getChainLatency(const ParallelChainData& chain) const;
@@ -169,6 +155,11 @@ private:
     void initializeChain(ParallelChainData& chain);
     // Calculate the necessary delays to temporally realign the two branches.
     void updateLatencyCompensation();
+    bool hasOutputOverload(std::vector<const ParallelSplitProcessor*>& visited,
+                           int depth) const;
+    int getChainLatency(const ParallelChainData& chain,
+                        std::vector<const ParallelSplitProcessor*>& visited,
+                        int depth) const;
 
     void processChainFull(ParallelChainData& chain,
                           const juce::AudioBuffer<float>& inputBuf,

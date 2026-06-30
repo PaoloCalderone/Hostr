@@ -1583,14 +1583,33 @@ void PresetBarComponent::refreshSkinColours()
 
 void MultiParallelPanel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
-    juce::ignoreUnused(e);
-    if (getMaxHorizontalScroll() <= 0)
+    const bool forceHorizontal = e.mods.isShiftDown();
+    if (handleHorizontalWheel(wheel, forceHorizontal))
         return;
 
-    const float delta = std::abs(wheel.deltaX) > std::abs(wheel.deltaY) ? wheel.deltaX : wheel.deltaY;
+    juce::Component::mouseWheelMove(e, wheel);
+}
+
+bool MultiParallelPanel::handleHorizontalWheel(const juce::MouseWheelDetails& wheel, bool forceHorizontal)
+{
+    if (getMaxHorizontalScroll() <= 0)
+        return false;
+
+    const float deltaX = wheel.deltaX;
+    const float deltaY = wheel.deltaY;
+    float delta = 0.0f;
+    if (std::abs(deltaX) > 0.0001f)
+        delta = deltaX;
+    else if (forceHorizontal || std::abs(deltaY) > 0.0001f)
+        delta = deltaY;
+
+    if (std::abs(delta) <= 0.0001f)
+        return false;
+
     const int step = juce::jmax(16, getWidth() / 8);
     setHorizontalScroll(horizontalScroll - juce::roundToInt(delta * (float)step * 8.0f));
     updateHorizontalScrollBar();
+    return true;
 }
 
 void PresetBarComponent::resized()
@@ -2606,6 +2625,12 @@ void PluginEditor::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWh
     const bool zoomGesture = e.mods.isCommandDown() || e.mods.isCtrlDown() || e.mods.isAltDown();
     if (!zoomGesture)
     {
+        if (multiPanel != nullptr
+            && multiPanel->isVisible()
+            && multiPanel->getBounds().contains(e.getPosition())
+            && multiPanel->handleHorizontalWheel(wheel, e.mods.isShiftDown()))
+            return;
+
         juce::Component::mouseWheelMove(e, wheel);
         return;
     }
@@ -2886,6 +2911,10 @@ void PluginEditor::completeCrossDrag(const DragPayload& payload, juce::Point<int
                     int dstSlot = pslot->getSlotIndex();
                     auto* destProc = psc->getProcessorForDisplayedChain(chainIdx);
                     const int destChainIdx = psc->getProcessorChainIndexForDisplayedChain(chainIdx);
+                    if (payload.source == DragSource::ParallelSlot
+                        && !processor.canMoveParallelToParallel(payload.parallelProc, payload.chainIndex, payload.slotIndex,
+                                                                destProc, destChainIdx, dstSlot))
+                        return true;
                     juce::MessageManager::callAsync([safeThis, payload, destProc, destChainIdx, dstSlot]()
                     {
                         if (!safeThis || destProc == nullptr) return;
@@ -2897,6 +2926,9 @@ void PluginEditor::completeCrossDrag(const DragPayload& payload, juce::Point<int
                         }
                         else if (payload.source == DragSource::MasterSlot)
                         {
+                            if (!safeThis->processor.canMoveMasterToParallel(
+                                    payload.masterSlot, destProc, destChainIdx, dstSlot))
+                                return;
                             safeThis->processor.moveFromMasterToParallel(
                                 payload.masterSlot, destProc, destChainIdx, dstSlot);
                         }

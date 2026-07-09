@@ -238,6 +238,11 @@ static juce::String formatKnobDb(float db)
     return (db >= 0.0f ? "+" : "") + juce::String(db, 1) + " dB";
 }
 
+static juce::Font getGainScaleLabelFont(float baseSize)
+{
+    return juce::Font(juce::FontOptions(juce::jmax(7.0f, baseSize * 0.88f)));
+}
+
 static bool parseKnobDbText(juce::String text, float& outDb)
 {
     text = text.trim().toLowerCase()
@@ -303,6 +308,58 @@ static void beginInlineDbEdit(juce::Component& owner,
             if (parseKnobDbText(ed->getText(), db) && applyValue)
                 applyValue(db);
         }
+
+        juce::MessageManager::callAsync([safeEditor]()
+        {
+            if (auto* e = safeEditor.getComponent())
+                delete e;
+        });
+    };
+
+    editor->onReturnKey = [finish]() mutable { finish(true); };
+    editor->onEscapeKey = [finish]() mutable { finish(false); };
+    editor->onFocusLost = [finish]() mutable { finish(false); };
+    editor->grabKeyboardFocus();
+}
+
+static void beginInlineTextEdit(juce::Component& owner,
+                                juce::Rectangle<int> bounds,
+                                const juce::String& currentText,
+                                std::function<void(juce::String)> applyValue)
+{
+    auto* editor = new juce::TextEditor();
+    editor->setText(currentText, false);
+    editor->setSelectAllWhenFocused(true);
+    editor->setJustification(juce::Justification::centred);
+    editor->setMultiLine(false);
+    editor->setReturnKeyStartsNewLine(false);
+    editor->setScrollbarsShown(false);
+    editor->setPopupMenuEnabled(false);
+    editor->setBorder({ 0, 0, 0, 0 });
+
+    const auto& skin = hostr::currentSkin();
+    editor->setColour(juce::TextEditor::backgroundColourId, skin.panelRaised.withAlpha(0.96f));
+    editor->setColour(juce::TextEditor::textColourId, skin.text);
+    editor->setColour(juce::TextEditor::highlightColourId, skin.accent.withAlpha(0.35f));
+    editor->setColour(juce::TextEditor::highlightedTextColourId, skin.text);
+    editor->setColour(juce::TextEditor::outlineColourId, skin.border.withAlpha(0.65f));
+    editor->setColour(juce::TextEditor::focusedOutlineColourId, skin.accent.withAlpha(0.85f));
+    editor->setColour(juce::CaretComponent::caretColourId, skin.accent);
+
+    owner.addAndMakeVisible(editor);
+    editor->setBounds(bounds.withSizeKeepingCentre(juce::jmax(bounds.getWidth(), 58),
+                                                   juce::jmax(bounds.getHeight(), 20)));
+    editor->toFront(true);
+
+    juce::Component::SafePointer<juce::TextEditor> safeEditor(editor);
+    auto finish = [safeEditor, applyValue = std::move(applyValue)](bool commit) mutable
+    {
+        auto* ed = safeEditor.getComponent();
+        if (ed == nullptr)
+            return;
+
+        if (commit && applyValue)
+            applyValue(ed->getText().trim());
 
         juce::MessageManager::callAsync([safeEditor]()
         {
@@ -559,12 +616,15 @@ MasterMeterOverlay::~MasterMeterOverlay()
     cancelPendingUpdate();
 }
 
-void MasterMeterOverlay::setGeometry(float zoom, int masterCentreX, int masterWidth, int outputKnobSize)
+void MasterMeterOverlay::setGeometry(float zoom, int masterCentreX, int masterWidth, int outputKnobSize,
+                                     bool expanded, float outputKnobCentreY)
 {
     zoomLevel = zoom;
     centreX = masterCentreX;
     masterW = masterWidth;
     knobSize = outputKnobSize;
+    expandedLayout = expanded;
+    knobCentreY = outputKnobCentreY;
     repaint();
 }
 
@@ -657,20 +717,32 @@ void MasterMeterOverlay::paint(juce::Graphics& g)
     const float knobSizeF = (float)knobSize;
     const float labelReferenceH = juce::jmax(54.0f, 78.0f * zoomLevel);
     const float knobY = juce::jmax(8.0f * zoomLevel, labelReferenceH * 0.16f + 1.0f * zoomLevel);
-    const float knobMidY = knobY + knobSizeF * 0.5f;
+    const float knobMidY = expandedLayout ? knobCentreY : knobY + knobSizeF * 0.5f;
 
     auto drawDotPair = [&](float leftDb, float rightDb, float pairCentreX, float peakDb, bool clipHeld)
     {
-        const int dots = 11;
-        static constexpr float thresholds[dots] = { -48.0f, -36.0f, -24.0f, -18.0f, -9.0f, -6.0f,
-                                                     -3.0f, -1.0f, -0.3f, 0.0f, 0.3f };
-        const float dot = juce::jlimit(2.8f, 5.4f, (float)H * 0.046f);
-        const float gap = juce::jmax(1.0f, dot * 0.45f);
+        static constexpr int compactDots = 11;
+        static constexpr float thresholds[compactDots] = { -48.0f, -36.0f, -24.0f, -18.0f, -9.0f, -6.0f,
+                                                            -3.0f, -1.0f, -0.3f, 0.0f, 0.3f };
+        float dot = juce::jlimit(2.8f, 5.4f, (float)H * 0.046f);
+        float gap = juce::jmax(1.0f, dot * 0.45f);
         const float colGap = dot * 0.90f;
         const float labelFont = juce::jmax(7.0f, labelReferenceH * 0.105f);
         const float peakMargin = juce::jmax(7.0f * zoomLevel, dot * 1.7f);
+        int dots = compactDots;
+        if (expandedLayout)
+        {
+            const float normalTotalH = compactDots * dot + (compactDots - 1) * gap;
+            const float normalBottom = knobMidY + normalTotalH * 0.5f;
+            const float availableH = normalBottom - labelFont - peakMargin;
+            dots = juce::jmax(compactDots,
+                              juce::roundToInt((availableH + gap) / (dot + gap)));
+            gap = juce::jmax(1.0f, (availableH - dots * dot) / (float)(dots - 1));
+        }
         const float totalH = dots * dot + (dots - 1) * gap;
-        const float top = juce::jmax(labelFont + peakMargin, knobMidY - totalH * 0.5f);
+        const float top = expandedLayout
+                        ? labelFont + peakMargin
+                        : juce::jmax(labelFont + peakMargin, knobMidY - totalH * 0.5f);
         const float peakY = top - labelFont - peakMargin;
         const float pairW = dot * 2.0f + colGap;
         const auto peakBounds = juce::Rectangle<float>(pairCentreX - pairW * 1.1f, peakY,
@@ -681,9 +753,9 @@ void MasterMeterOverlay::paint(juce::Graphics& g)
         g.drawFittedText(formatMeterPeakDb(peakDb), peakBounds,
                          juce::Justification::centred, 1, 0.82f);
 
-        const struct { int dotIndex; const char* label; } labels[] { { 9, "0" },
-                                                                     { 6, "-3" },
-                                                                     { 4, "-9" } };
+        const struct { int compactDotIndex; const char* label; } labels[] { { 9, "0" },
+                                                                            { 6, "-3" },
+                                                                            { 4, "-9" } };
         const bool labelsOnRight = pairCentreX < (float)centreX;
         const float dbLabelFont = juce::jmax(7.0f, labelReferenceH * 0.105f);
         const float dbLabelW = dot * 7.0f;
@@ -694,7 +766,10 @@ void MasterMeterOverlay::paint(juce::Graphics& g)
         g.setColour(skin.mutedText.withAlpha(0.58f));
         for (const auto& label : labels)
         {
-            const float dotY = top + (float)(dots - 1 - label.dotIndex) * (dot + gap);
+            const int dotIndex = juce::roundToInt((float)label.compactDotIndex
+                                                 * (float)(dots - 1)
+                                                 / (float)(compactDots - 1));
+            const float dotY = top + (float)(dots - 1 - dotIndex) * (dot + gap);
             const float y = dotY + dot * 0.5f - dbLabelH * 0.5f;
             g.drawText(label.label,
                        juce::roundToInt(dbLabelX),
@@ -709,10 +784,17 @@ void MasterMeterOverlay::paint(juce::Graphics& g)
             for (int i = 0; i < dots; ++i)
             {
                 const bool clipDot = i == dots - 1;
-                const bool redDot = i >= dots - 2;
-                const bool yellowDot = i >= 6 && i <= 8;
+                const float compactPosition = (float)i * (float)(compactDots - 1)
+                                            / (float)(dots - 1);
+                const int lowerIndex = juce::jlimit(0, compactDots - 1, (int)std::floor(compactPosition));
+                const int upperIndex = juce::jmin(compactDots - 1, lowerIndex + 1);
+                const float fraction = compactPosition - (float)lowerIndex;
+                const float threshold = thresholds[lowerIndex]
+                                      + fraction * (thresholds[upperIndex] - thresholds[lowerIndex]);
+                const bool redDot = threshold >= 0.0f;
+                const bool yellowDot = threshold >= -3.0f && threshold < 0.0f;
                 const bool lit = clipDot ? (db > 0.3f || clipHeld)
-                                         : db >= thresholds[(size_t)i];
+                                         : db >= threshold;
                 const float y = top + (float)(dots - 1 - i) * (dot + gap);
                 juce::Colour colour = redDot ? skin.meterPeak
                                    : yellowDot ? skin.warning
@@ -727,14 +809,20 @@ void MasterMeterOverlay::paint(juce::Graphics& g)
     };
 
     const float masterMeterOffset = knobSizeF * 0.5f + (float)masterW * 0.24f;
+    const float inputMeterX = expandedLayout
+                            ? ((float)centreX - masterMeterOffset) * 0.5f
+                            : (float)centreX - masterMeterOffset;
+    const float outputMeterX = expandedLayout
+                             ? ((float)centreX + masterMeterOffset + (float)W) * 0.5f
+                             : (float)centreX + masterMeterOffset;
     drawDotPair(inputMeterL.load(std::memory_order_relaxed),
                 inputMeterR.load(std::memory_order_relaxed),
-                (float)centreX - masterMeterOffset,
+                inputMeterX,
                 inputPeakDb.load(std::memory_order_relaxed),
                 inputClipHeld.load(std::memory_order_relaxed));
     drawDotPair(outputMeterL.load(std::memory_order_relaxed),
                 outputMeterR.load(std::memory_order_relaxed),
-                (float)centreX + masterMeterOffset,
+                outputMeterX,
                 outputPeakDb.load(std::memory_order_relaxed),
                 outputClipHeld.load(std::memory_order_relaxed));
 }
@@ -874,6 +962,15 @@ void ResizeCorner::mouseUp(const juce::MouseEvent& e)
 static constexpr float DOT_X_RATIO  = 15.0f / 35.0f;   // dot x as fraction of slot height
 static constexpr float DOT_SZ_RATIO = 10.0f / 35.0f;   // dot size as fraction of slot height
 static constexpr float REMOVE_SZ_RATIO = 16.0f / 35.0f;
+static constexpr float SLOT_BYPASS_VISUAL_RATIO = 0.32f;
+static constexpr float SLOT_BYPASS_HIT_RATIO = 1.05f;
+static constexpr float SLOT_REMOVE_HIT_RATIO = 1.05f;
+
+static juce::Rectangle<float> centredMinHitBounds(juce::Rectangle<float> visualBounds, float minimumSize)
+{
+    const float hitSize = juce::jmax(minimumSize, juce::jmax(visualBounds.getWidth(), visualBounds.getHeight()));
+    return visualBounds.withSizeKeepingCentre(hitSize, hitSize);
+}
 
 static std::unique_ptr<juce::Drawable> createSearchMenuIcon(juce::Colour colour)
 {
@@ -893,7 +990,8 @@ juce::Rectangle<float> PluginSlotComponent::getBypassDotBounds() const
 {
     const float h   = (float)getHeight();
     const float baseSz = h * DOT_SZ_RATIO;
-    const float sz  = baseSz * 0.875f;
+    const float sz  = juce::jmin(juce::jmax(1.0f, h - 4.0f),
+                                 juce::jmax(baseSz, h * SLOT_BYPASS_VISUAL_RATIO));
     const float x   = h * DOT_X_RATIO + baseSz * 0.5f - sz * 0.5f;
     return { x, h / 2.0f - sz / 2.0f, sz, sz };
 }
@@ -902,9 +1000,7 @@ juce::Rectangle<int> PluginSlotComponent::getRemoveXBounds() const
 {
     const float h  = (float)getHeight();
     const int maxSize = juce::jmax(1, juce::roundToInt(h - 4.0f));
-    const int size = juce::jmin(maxSize,
-                                juce::jmax(juce::roundToInt(h * REMOVE_SZ_RATIO),
-                                           juce::roundToInt(h * DOT_SZ_RATIO)));
+    const int size = juce::jmin(maxSize, juce::jmax(1, juce::roundToInt(h * REMOVE_SZ_RATIO)));
     const int x    = getWidth() - juce::roundToInt(h * DOT_X_RATIO) - size;
     const int y    = juce::roundToInt(h * 0.5f - (float)size * 0.5f);
     return { x, y, size, size };
@@ -973,6 +1069,11 @@ void PluginSlotComponent::paint(juce::Graphics& g)
         g.fillRoundedRectangle(bounds.reduced(2), cornerSize - 1.0f);
     }
     hostr::paintTextureOverlay(g, bounds.reduced(3.0f), skin, hasSurface ? 0.16f : 0.45f);
+    if (isBypassed)
+    {
+        g.setColour(skin.panelInset.withAlpha(0.42f));
+        g.fillRoundedRectangle(bounds.reduced(3.0f), cornerSize - 2.0f);
+    }
 
     auto dot = getBypassDotBounds();
     {
@@ -990,13 +1091,11 @@ void PluginSlotComponent::paint(juce::Graphics& g)
     const int xRight   = showRemove ? (int)(getRemoveXBounds().getX()) : (getWidth() - (int)(h * 0.11f));
     g.drawText(processor.pluginSlots[slotIndex].name,
                dotRight, 0, xRight - dotRight, getHeight(),
-               juce::Justification::centredLeft, true);
+               juce::Justification::centred, true);
 
     if (showRemove)
     {
-        g.setColour(skin.text.withAlpha(0.5f));
-        g.setFont(juce::Font(juce::FontOptions(h * 0.38f).withStyle("Bold")));
-        g.drawText("x", getRemoveXBounds(), juce::Justification::centred, false);
+        hostr::paintRemoveX(g, getRemoveXBounds().toFloat(), skin, false);
     }
 }
 
@@ -1011,7 +1110,7 @@ void PluginSlotComponent::mouseDown(const juce::MouseEvent& e)
     bool isParallel = processor.pluginSlots[slotIndex].type == PluginProcessor::SlotType::ParallelSplit;
 
     if (isOccupied && showRemove &&
-        getRemoveXBounds().contains(e.getPosition()) &&
+        centredMinHitBounds(getRemoveXBounds().toFloat(), (float)getHeight() * SLOT_REMOVE_HIT_RATIO).contains(e.position) &&
         !e.mods.isRightButtonDown())
     {
         if (isParallel)
@@ -1031,7 +1130,7 @@ void PluginSlotComponent::mouseDown(const juce::MouseEvent& e)
         return;
     }
 
-    auto dotHit = getBypassDotBounds().expanded(6.0f);
+    auto dotHit = centredMinHitBounds(getBypassDotBounds(), (float)getHeight() * SLOT_BYPASS_HIT_RATIO);
     if (dotHit.contains(e.position) && !e.mods.isRightButtonDown())
     {
         processor.setSlotBypassed(slotIndex, !processor.isSlotBypassed(slotIndex));
@@ -1149,8 +1248,21 @@ void PluginSlotComponent::showPluginMenu()
                 juce::PopupMenu paramMenu;
                 const int count = juce::jmin(parameterNames.size(), 128);
                 for (int paramIndex = 0; paramIndex < count; ++paramIndex)
+                {
+                    bool mapped = false;
+                    for (const auto& mapping : processor.getMacroMappings())
+                        if (mapping.scope == PluginProcessor::MacroTargetScope::MasterSlot
+                            && mapping.macroIndex == macroIndex
+                            && mapping.masterSlot == slotIndex
+                            && mapping.parameterIndex == paramIndex)
+                        {
+                            mapped = true;
+                            break;
+                        }
+
                     paramMenu.addItem(20000 + macroIndex * 1000 + paramIndex,
-                                      parameterNames[paramIndex]);
+                                      parameterNames[paramIndex], true, mapped);
+                }
 
                 macroMenu.addSubMenu(processor.getMacroName(macroIndex), paramMenu);
             }
@@ -1198,22 +1310,11 @@ void PluginSlotComponent::showPluginMenu()
             const int parameterIndex = encoded % 1000;
             if (self->processor.mapMacroToMasterSlotParameter(macroIndex, self->slotIndex, parameterIndex))
             {
-                const auto& slot = self->processor.pluginSlots[(size_t)self->slotIndex];
-                if (slot.node != nullptr)
-                    if (auto* plugin = slot.node->getProcessor())
-                    {
-                        const auto& params = plugin->getParameters();
-                        if (parameterIndex >= 0 && parameterIndex < params.size() && params[parameterIndex] != nullptr)
-                        {
-                            const float value = params[parameterIndex]->getValue();
-                            self->processor.setMacroValue(macroIndex, value);
-                            if (auto* editor = self->findParentComponentOfClass<PluginEditor>())
-                            {
-                                editor->refreshAllSlots();
-                                editor->repaint();
-                            }
-                        }
-                    }
+                if (auto* editor = self->findParentComponentOfClass<PluginEditor>())
+                {
+                    editor->refreshAllSlots();
+                    editor->repaint();
+                }
             }
         }
     });
@@ -1559,6 +1660,7 @@ void PresetBarComponent::paint(juce::Graphics& g)
     auto nameBounds = getLocalBounds().reduced(6, 2);
     nameBounds.setLeft((undoBtn.isVisible() ? redoBtn.getRight() : abToggleButton.getRight()) + 6);
     nameBounds.setRight((prevPresetBtn.isVisible() ? prevPresetBtn : presetMenuBtn).getX() - 6);
+    nameBounds.removeFromRight(abToggleButton.getWidth());
 
     if (nameBounds.getWidth() > 6 && processor.presetManager)
     {
@@ -2266,7 +2368,7 @@ void PresetBarComponent::showPresetMenu()
 
 static float snapToMenuZoom(float zoom)
 {
-    constexpr float levels[] { 0.75f, 1.0f, 1.25f, 1.5f, 2.0f };
+    constexpr float levels[] { 1.0f, 1.25f, 1.5f, 2.0f };
     float best = levels[0];
     float bestDistance = std::abs(zoom - best);
 
@@ -2294,6 +2396,8 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     setResizable(true, true);
     zoomLevel = snapToMenuZoom(processor.getEditorZoomScale());
     processor.setEditorZoomScale(zoomLevel);
+    macroLaneVisible = processor.getEditorMacroLaneVisible();
+    parallelPanelsCollapsed = processor.getEditorParallelPanelsCollapsed();
 
     // Preset bar — contiene MENU + nome + Save + Load + ▼ tutti in una riga
     presetBar = std::make_unique<PresetBarComponent>(p);
@@ -2342,9 +2446,13 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         hotspot.onClick = [this, i]()
         {
             if (macroClearMode)
+            {
                 clearMacroMappingsForIndex(i);
+            }
             else if (macroAssignmentMode)
+            {
                 beginMacroLearn(i);
+            }
         };
     }
 
@@ -2361,11 +2469,14 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         macroAssignmentMode = macroAssignBtn.getToggleState();
         if (macroAssignmentMode)
         {
+            macroLaneVisible = true;
+            armedMacroIndex = -1;
             macroClearMode = false;
             macroClearBtn.setToggleState(false, juce::dontSendNotification);
         }
         else
         {
+            armedMacroIndex = -1;
             macroLearnCandidates.clear();
             macroLearnIndex = -1;
         }
@@ -2387,6 +2498,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         if (macroClearMode)
         {
             macroAssignmentMode = false;
+            armedMacroIndex = -1;
             macroAssignBtn.setToggleState(false, juce::dontSendNotification);
             macroLearnCandidates.clear();
             macroLearnIndex = -1;
@@ -2518,11 +2630,47 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         });
     }
 
+    if (processor.shouldRequirePluginScan())
+    {
+        juce::Component::SafePointer<PluginEditor> safeThis(this);
+        juce::MessageManager::callAsync([safeThis]()
+        {
+            if (auto* ed = safeThis.getComponent())
+            {
+                if (!ed->processor.shouldRequirePluginScan())
+                    return;
+
+                auto alert = std::make_unique<juce::AlertWindow>(
+                    "Plugin Scan Required",
+                    "Hostr needs to scan your installed plugins before the plugin browser is ready.",
+                    juce::AlertWindow::InfoIcon);
+                alert->addButton("Scan now", 1, juce::KeyPress(juce::KeyPress::returnKey));
+                alert->setAlwaysOnTop(true);
+                alert->enterModalState(true,
+                    juce::ModalCallbackFunction::create([safeThis](int result)
+                    {
+                        if (result != 1)
+                            return;
+
+                        if (auto* ed = safeThis.getComponent())
+                        {
+                            ed->processor.startScanning(false);
+                            ed->scanOverlay.startMonitoring();
+                        }
+                    }),
+                    true);
+                alert.release();
+            }
+        });
+    }
+
     startTimerHz(20);
 }
 
 PluginEditor::~PluginEditor()
 {
+    processor.setEditorMacroLaneVisible(macroLaneVisible);
+    processor.setEditorParallelPanelsCollapsed(parallelPanelsCollapsed);
     stopTimer();
     PluginSearchDialog::dismissActive();
     setLookAndFeel(nullptr);
@@ -2553,7 +2701,7 @@ void PluginEditor::updateMacroAssignmentMode()
     macroClearBtn.setVisible(macroLaneVisible);
     for (auto& slider : macroControlKnobs)
         slider.setVisible(macroLaneVisible);
-    const bool hotspotsActive = macroLaneVisible && (macroAssignmentMode || macroClearMode);
+    const bool hotspotsActive = macroLaneVisible && (macroAssignmentMode || macroClearMode || armedMacroIndex >= 0);
     for (auto& hotspot : macroAssignHotspots)
     {
         hotspot.setVisible(hotspotsActive);
@@ -2572,6 +2720,9 @@ void PluginEditor::clearMacroMappingsForIndex(int macroIndex)
             processor.removeMacroMapping((size_t)i);
 
     macroClearMode = false;
+    armedMacroIndex = -1;
+    macroLearnCandidates.clear();
+    macroLearnIndex = -1;
     updateMacroAssignmentMode();
     repaint();
 }
@@ -2582,6 +2733,7 @@ void PluginEditor::cancelMacroLearn()
     macroLearnIndex = -1;
     macroAssignmentMode = false;
     macroClearMode = false;
+    armedMacroIndex = -1;
     updateMacroAssignmentMode();
     repaint();
 }
@@ -2620,6 +2772,31 @@ void PluginEditor::mouseDown(const juce::MouseEvent& e)
     cancelMacroModesFromExternalClick();
 }
 
+void PluginEditor::focusGained(FocusChangeType)
+{
+    processor.setHostedPluginWindowsAlwaysOnTop(true);
+}
+
+void PluginEditor::focusLost(FocusChangeType)
+{
+    processor.setHostedPluginWindowsAlwaysOnTop(false);
+}
+
+void PluginEditor::setHostedPluginWindowsVisibleForFocus(bool shouldBeVisible)
+{
+    if (hostedWindowsVisibleForFocus == shouldBeVisible)
+        return;
+
+    hostedWindowsVisibleForFocus = shouldBeVisible;
+    if (!shouldBeVisible)
+        processor.setHostedPluginWindowsAlwaysOnTop(false);
+    processor.setHostedPluginWindowsVisible(shouldBeVisible);
+}
+
+void PluginEditor::updateHostedPluginWindowFocusState()
+{
+}
+
 void PluginEditor::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
     const bool zoomGesture = e.mods.isCommandDown() || e.mods.isCtrlDown() || e.mods.isAltDown();
@@ -2645,9 +2822,41 @@ void PluginEditor::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWh
 
 void PluginEditor::mouseDoubleClick(const juce::MouseEvent& e)
 {
+    if (macroLaneVisible)
+    {
+        for (int i = 0; i < PluginProcessor::macroControlCount; ++i)
+        {
+            const auto knobBounds = macroControlKnobs[(size_t)i].getBounds();
+            const auto cellBounds = macroAssignHotspots[(size_t)i].getBounds();
+            const auto labelBounds = juce::Rectangle<int>(cellBounds.getX(), cellBounds.getY(),
+                                                          cellBounds.getWidth(),
+                                                          juce::jmax(1, knobBounds.getY() - cellBounds.getY()));
+            juce::String parameterName;
+            for (const auto& mapping : processor.getMacroMappings())
+                if (mapping.enabled && mapping.macroIndex == i && mapping.parameterName.isNotEmpty())
+                {
+                    parameterName = cleanMacroParameterName(mapping.parameterName);
+                    break;
+                }
+
+            if (parameterName.isEmpty() || !labelBounds.expanded(3).contains(e.getPosition()))
+                continue;
+
+            beginInlineTextEdit(*this, labelBounds, parameterName,
+                                 [this, i](juce::String name)
+                                 {
+                                     processor.setMacroParameterDisplayName(i, name);
+                                     repaint();
+                                 });
+            return;
+        }
+    }
+
     const int macroLaneW = juce::roundToInt((float)(macroLaneVisible ? MACRO_LANE_W : MACRO_COLLAPSED_LANE_W) * zoomLevel);
-    const int masterX = macroLaneW;
     const int masterW = (int)(MASTER_CHAIN_W * zoomLevel);
+    const int masterX = !macroLaneVisible && !hasVisibleParallelPanels()
+                      ? (getWidth() - masterW) / 2
+                      : macroLaneW;
 
     auto inputDbBounds = juce::Rectangle<int>(masterX, macroKnob.getBottom() + juce::roundToInt(14.0f * zoomLevel),
                                               masterW, juce::jmax(16, juce::roundToInt(14.0f * zoomLevel)));
@@ -2683,6 +2892,7 @@ void PluginEditor::beginMacroLearn(int macroIndex)
 
     macroLearnCandidates.clear();
     macroLearnIndex = macroIndex;
+    armedMacroIndex = macroIndex;
 
     auto addPluginCandidates = [this, macroIndex](juce::AudioProcessor* plugin,
                                                    PluginProcessor::MacroMapping mapping,
@@ -3143,7 +3353,7 @@ int PluginEditor::getLeftBaseWidth() const
 int PluginEditor::getBaseWidth(bool includeParallelPanels) const
 {
     if (!includeParallelPanels)
-        return getLeftBaseWidth();
+        return MACRO_LANE_W + MASTER_CHAIN_W;
 
     const int slotPad = 35;
     const int slotW   = MASTER_CHAIN_W - 2 * slotPad;
@@ -3157,7 +3367,7 @@ int PluginEditor::getBaseHeight() const
 {
     const int presetBarH   = 30;
     const int presetBarMrg = 4;
-    const int topOffset    = presetBarH + presetBarMrg * 2;
+    const int topOffset    = presetBarH + presetBarMrg * 2 - TOP_TRIM;
     const int headerH      = 116;
     const int slotH        = 20;
     const int mrg          = 6;
@@ -3270,11 +3480,10 @@ void PluginEditor::showOptionsMenu()
     menu.addSectionHeader("ZOOM");
 
     const float currentZoom = snapToMenuZoom(processor.getEditorZoomScale());
-    menu.addItem(10, "75%",  true, std::abs(currentZoom - 0.75f) < 0.01f);
-    menu.addItem(11, "100%", true, std::abs(currentZoom - 1.0f)  < 0.01f);
-    menu.addItem(12, "125%", true, std::abs(currentZoom - 1.25f) < 0.01f);
-    menu.addItem(13, "150%", true, std::abs(currentZoom - 1.5f)  < 0.01f);
-    menu.addItem(14, "200%", true, std::abs(currentZoom - 2.0f)  < 0.01f);
+    menu.addItem(10, "75%",  true, std::abs(currentZoom - 1.0f)  < 0.01f);
+    menu.addItem(11, "100%", true, std::abs(currentZoom - 1.25f) < 0.01f);
+    menu.addItem(12, "125%", true, std::abs(currentZoom - 1.5f)  < 0.01f);
+    menu.addItem(13, "150%", true, std::abs(currentZoom - 2.0f)  < 0.01f);
     menu.addSeparator();
     menu.addSectionHeader("SKIN");
 
@@ -3318,11 +3527,10 @@ void PluginEditor::showOptionsMenu()
             for (int i = 0; i < 8; ++i) processor.removePlugin(i);
             for (auto* s : slots) s->updateState();
         }
-        else if (r == 10) setZoomLevel(0.75f);
-        else if (r == 11) setZoomLevel(1.0f);
-        else if (r == 12) setZoomLevel(1.25f);
-        else if (r == 13) setZoomLevel(1.5f);
-        else if (r == 14) setZoomLevel(2.0f);
+        else if (r == 10) setZoomLevel(1.0f);
+        else if (r == 11) setZoomLevel(1.25f);
+        else if (r == 12) setZoomLevel(1.5f);
+        else if (r == 13) setZoomLevel(2.0f);
         else if (r >= 20 && r < 20 + (int)hostr::availableSkins().size())
         {
             processor.setEditorSkinIndex(r - 20);
@@ -3336,12 +3544,15 @@ void PluginEditor::paint(juce::Graphics& g)
 {
     const auto& skin = hostr::currentSkin();
     const int macroLaneW = juce::roundToInt((float)(macroLaneVisible ? MACRO_LANE_W : MACRO_COLLAPSED_LANE_W) * zoomLevel);
-    const int masterX = macroLaneW;
     const int masterW = (int)(MASTER_CHAIN_W * zoomLevel);
+    const int masterX = !macroLaneVisible && !hasVisibleParallelPanels()
+                      ? (getWidth() - masterW) / 2
+                      : macroLaneW;
     const int leftCX = masterX + masterW / 2;
     const int presetBarH   = (int)(30 * zoomLevel);
     const int presetBarMrg = (int)(4  * zoomLevel);
-    const int topOffset    = presetBarH + presetBarMrg * 2;
+    const int topOffset    = presetBarH + presetBarMrg * 2
+                           - juce::roundToInt((float)TOP_TRIM * zoomLevel);
     const int headerH      = (int)(116 * zoomLevel);
     const int slotH        = (int)(20 * zoomLevel);
     const int slotGap      = (int)(6 * zoomLevel);
@@ -3355,28 +3566,64 @@ void PluginEditor::paint(juce::Graphics& g)
 
     // ========================================================================
     // MASTER BYPASS BUTTON & PARALLEL LANES COLLAPSE BUTTON
-    // ========================================================================
+    auto drawMasterSlotButton = [&](const juce::TextButton& button,
+                                    const juce::String& text,
+                                    bool active)
+    {
+        if (!button.isVisible())
+            return;
+
+        const auto bounds = button.getBounds().toFloat();
+        const float cornerSize = bounds.getHeight() * 0.57f;
+        const bool bitmapSkin = hostr::hasBitmapSkinSurface(skin);
+
+        if (bitmapSkin)
+            hostr::paintSkinSurface(g, bounds, skin, cornerSize);
+        else
+        {
+            g.setColour(skin.panelInset);
+            g.fillRoundedRectangle(bounds, cornerSize);
+        }
+
+        g.setColour((active ? skin.text : skin.border).withAlpha(active ? 0.78f : 0.55f));
+        g.drawRoundedRectangle(bounds, cornerSize, active ? 2.0f : 1.5f);
+
+        bool innerHasSurface = false;
+        const auto inner = bounds.reduced(2.0f);
+        if (bitmapSkin)
+            innerHasSurface = hostr::paintSkinSurface(g, inner, skin, cornerSize - 1.0f);
+        else
+        {
+            g.setColour(skin.panelRaised);
+            g.fillRoundedRectangle(inner, cornerSize - 1.0f);
+        }
+        hostr::paintTextureOverlay(g, inner.reduced(1.0f), skin, innerHasSurface ? 0.16f : 0.45f);
+
+        g.setFont(juce::Font(juce::FontOptions(bounds.getHeight() * 0.48f).withStyle("Bold")));
+        g.setColour((active ? skin.text : skin.mutedText).withAlpha(active ? 0.96f : 0.76f));
+        g.drawFittedText(text, button.getBounds().reduced(4, 0),
+                         juce::Justification::centred, 1, 0.72f);
+    };
+
     if (masterBypassBtn.isVisible())
     {
-        auto buttonBounds = masterBypassBtn.getBounds().toFloat();
+        const auto circleRect = masterBypassBtn.getBounds().toFloat();
         const bool bypassed = masterBypassBtn.getToggleState();
-        hostr::paintLedButton(g, buttonBounds, skin,
-                              bypassed ? "master-button-off.png" : "master-button-on.png",
-                              "BYPASS",
-                              macroLabelColour,
-                              false);
+        const auto colour = bypassed ? skin.panelRaised : skin.accent;
+        g.setColour(juce::Colours::black.withAlpha(0.22f));
+        g.fillEllipse(circleRect.translated(circleRect.getWidth() * 0.08f,
+                                            circleRect.getHeight() * 0.10f));
+        g.setColour(colour.darker(0.42f).withAlpha(bypassed ? 0.34f : 0.78f));
+        g.fillEllipse(circleRect);
+        g.setColour(colour.brighter(0.12f).withAlpha(bypassed ? 0.24f : 0.72f));
+        g.fillEllipse(circleRect.reduced(circleRect.getWidth() * 0.16f));
+        g.setColour(bypassed ? skin.border.withAlpha(0.34f)
+                             : skin.accent.brighter(0.22f).withAlpha(0.62f));
+        g.drawEllipse(circleRect.reduced(0.5f), 1.0f);
     }
 
     if (parallelCollapseBtn.isVisible())
-    {
-        const auto bounds = parallelCollapseBtn.getBounds().toFloat();
-        const bool collapsed = !macroLaneVisible;
-        hostr::paintLedButton(g, bounds, skin,
-                              collapsed ? "macros-button-off.png" : "macros-button-on.png",
-                              "MACROS",
-                              macroLabelColour,
-                              false);
-    }
+        drawMasterSlotButton(parallelCollapseBtn, "MACROS", macroLaneVisible);
 
     const float headerWf = (float) masterW;
     const float headerHf = (float) headerH;
@@ -3390,7 +3637,7 @@ void PluginEditor::paint(juce::Graphics& g)
     const int inputRangeLabelH = juce::jmax(12, juce::roundToInt(labelReferenceH * 0.15f));
     const int inputRangeLabelY = juce::roundToInt(knobMidY - (float)inputRangeLabelH * 0.5f);
 
-    g.setFont(juce::jmax(8.0f, labelReferenceH * 0.15f));
+    g.setFont(getGainScaleLabelFont(juce::jmax(8.0f, labelReferenceH * 0.15f)));
     g.setColour(skin.mutedText);
     const float rangeGap = 1.5f * zoomLevel;
     g.drawText("-inf",
@@ -3434,11 +3681,11 @@ void PluginEditor::paint(juce::Graphics& g)
 
     if (macroLaneVisible)
     {
-        const auto labelY = masterBypassBtn.getY();
-        const auto labelH = masterBypassBtn.getHeight();
+        const auto labelY = topOffset + juce::jmax(2, juce::roundToInt(3.0f * zoomLevel));
+        const auto labelH = juce::jmax(18, juce::roundToInt(24.0f * zoomLevel));
         g.setColour(macroLabelColour);
         g.setFont(juce::Font(juce::FontOptions(juce::jmax(8.0f, (float)labelH * 0.48f)).withStyle("Bold")));
-        g.drawFittedText("EDIT MACROS", 0, labelY,
+        g.drawFittedText("ASSIGN - REMOVE", 0, labelY,
                          macroLaneW, labelH,
                          juce::Justification::centred, 1, 0.76f);
 
@@ -3452,12 +3699,21 @@ void PluginEditor::paint(juce::Graphics& g)
                 return;
 
             const auto bounds = button.getBounds().toFloat();
-            juce::ignoreUnused(colour);
-            hostr::paintLedButton(g, bounds, skin,
+            const bool down = button.isDown();
+            const bool over = button.isMouseOver();
+            const double phase = std::fmod(juce::Time::getMillisecondCounterHiRes() * 0.006, juce::MathConstants<double>::twoPi);
+            const float pulse = active ? (0.38f + 0.22f * (float)((std::sin(phase) + 1.0) * 0.5)) : 0.20f;
+            auto rb = bounds.reduced(2.0f);
+            rb = rb.withSizeKeepingCentre(rb.getWidth() * 0.75f, rb.getHeight() * 0.75f);
+
+            g.setColour(colour.withAlpha(active ? pulse : (down ? 0.42f : (over ? 0.30f : 0.18f))));
+            g.fillEllipse(rb);
+            g.setColour((active ? colour.brighter(0.32f) : skin.border).withAlpha(active ? 0.90f : 0.62f));
+            g.drawEllipse(rb.reduced(0.5f), active ? 1.7f : 1.2f);
+
+            hostr::paintLedButton(g, rb.reduced(rb.getWidth() * 0.08f), skin,
                                   text == "+" ? "macro-plus.png" : "macro-minus.png",
-                                  text,
-                                  textColour,
-                                  false);
+                                  text, textColour, false);
         };
 
         drawMacroModeButton(macroAssignBtn,
@@ -3487,11 +3743,12 @@ void PluginEditor::paint(juce::Graphics& g)
             const int macroLabelX = juce::jmax(cell.getX(), b.getX() - juce::roundToInt(2.0f * zoomLevel));
             const int macroLabelY = juce::jmin(cell.getBottom() - macroLabelH,
                                                b.getBottom() + juce::roundToInt(1.0f * zoomLevel));
-            g.drawText("M" + juce::String(i + 1),
-                       macroLabelX, macroLabelY,
-                       macroLabelW, macroLabelH,
-                       juce::Justification::centredLeft, false);
+            g.drawFittedText(processor.getMacroName(i),
+                             macroLabelX, macroLabelY,
+                             macroLabelW, macroLabelH,
+                             juce::Justification::centredLeft, 1, 0.72f);
         }
+
     }
 
     const int macrosBtnH_p  = masterBypassBtn.getHeight();
@@ -3510,7 +3767,7 @@ void PluginEditor::paint(juce::Graphics& g)
     const int outputRangeLabelH = inputRangeLabelH;
     const int outputRangeLabelY = juce::roundToInt(outputMidY - (float)outputRangeLabelH * 0.5f);
 
-    g.setFont(juce::jmax(8.0f, labelReferenceH * 0.15f));
+    g.setFont(getGainScaleLabelFont(juce::jmax(8.0f, labelReferenceH * 0.15f)));
     g.setColour(skin.mutedText);
     g.drawText("-inf",
                juce::roundToInt(outputKnobX - (float)rangeLabelW - rangeGap), outputRangeLabelY,
@@ -3546,8 +3803,10 @@ void PluginEditor::resized()
 
     const int leftW  = juce::roundToInt((float)getLeftBaseWidth() * zoomLevel);
     const int macroLaneW = juce::roundToInt((float)(macroLaneVisible ? MACRO_LANE_W : MACRO_COLLAPSED_LANE_W) * zoomLevel);
-    const int masterX = macroLaneW;
     const int masterW = (int)(MASTER_CHAIN_W * zoomLevel);
+    const int masterX = !macroLaneVisible && !hasVisibleParallelPanels()
+                      ? (getWidth() - masterW) / 2
+                      : macroLaneW;
     const int leftCX = masterX + masterW / 2;
 
     // Preset bar takes up full width: [MENU][name][Save][Load][▼]
@@ -3563,17 +3822,25 @@ void PluginEditor::resized()
     }
 
     // Vertical offset for everything below the preset bar
-    const int topOffset = presetBarH + presetBarMrg * 2;
+    const int topOffset = presetBarH + presetBarMrg * 2
+                        - juce::roundToInt((float)TOP_TRIM * zoomLevel);
     const int headerH   = (int)(116 * zoomLevel);
 
     const int headerControlSize = juce::jmax(16, juce::roundToInt(juce::jmin((float)masterW * 0.24f,
                                                                               (float)headerH * 0.22f)));
-    const int headerControlY = topOffset + juce::jmax(2, juce::roundToInt(3.0f * zoomLevel));
-    const int masterButtonW = juce::jmax(48, juce::roundToInt(56.7f * zoomLevel));
-    const int masterButtonH = juce::jmax(15, juce::roundToInt(21.0f * zoomLevel));
-    masterBypassBtn.setBounds(masterX + (masterW - masterButtonW) / 2,
-                              headerControlY,
-                              masterButtonW, masterButtonH);
+    const int masterButtonH = juce::jmax(18, juce::roundToInt(24.0f * zoomLevel));
+    const float bypassButtonSize = juce::jmin((float)masterW * 0.30f, (float)headerH * 0.275f);
+    const float bypassCircleSize = bypassButtonSize * 0.78f;
+    const float inputLabelReferenceH = juce::jmax(54.0f, 78.0f * zoomLevel);
+    const float inputKnobY = (float)topOffset + (float)headerH * 0.36f;
+    const float zeroLabelCentreY = inputKnobY - inputLabelReferenceH * 0.12f
+                                 + inputLabelReferenceH * 0.13f * 0.5f;
+    const float presetBarBottom = (float)(visualPresetBarY + visualPresetBarH);
+    const float bypassCentreY = (presetBarBottom + zeroLabelCentreY) * 0.5f;
+    masterBypassBtn.setBounds(juce::roundToInt((float)leftCX - bypassCircleSize * 0.5f),
+                              juce::roundToInt(bypassCentreY - bypassCircleSize * 0.5f),
+                              juce::roundToInt(bypassCircleSize),
+                              juce::roundToInt(bypassCircleSize));
     parallelCollapseBtn.setBounds(0, 0, 0, 0);
 
     presetNameLabel.setBounds(0, 0, 0, 0);
@@ -3605,21 +3872,21 @@ void PluginEditor::resized()
     const int macrosBtnH = masterButtonH;
     const int compactGap = juce::jmax(2, juce::roundToInt(3.0f * zoomLevel));
 
-    const int assignBtnSize = juce::jmax(headerControlSize + 1,
-                                         juce::roundToInt((float)headerControlSize * 1.25f));
-    const int macroBtnGap = juce::jmax(2, juce::roundToInt(4.0f * zoomLevel));
-    const int macroButtonsW = assignBtnSize * 2 + macroBtnGap;
-    const int macroBtnX = juce::jmax(2, (macroLaneW - macroButtonsW) / 2);
-    const int macroBtnY = topOffset + juce::roundToInt((float)headerH * 0.18f);
-    macroAssignBtn.setBounds(macroBtnX, macroBtnY, assignBtnSize, assignBtnSize);
-    macroClearBtn.setBounds(macroAssignBtn.getRight() + macroBtnGap,
-                            macroBtnY,
-                            assignBtnSize, assignBtnSize);
-
+    const int assignBtnSize = juce::roundToInt((float)juce::jmax(headerControlSize + 1,
+                                                                 juce::roundToInt((float)headerControlSize * 1.25f))
+                                               * 1.10f);
     const int macroPadX = juce::jmax(3, juce::roundToInt(5.0f * zoomLevel));
     const int macroColGap = juce::jmax(3, juce::roundToInt(5.0f * zoomLevel));
-    const int macroSlotsTop = slots[0]->getY();
     const int macroCellW = juce::jmax(1, (macroLaneW - macroPadX * 2 - macroColGap) / 2);
+    const int leftMacroCentre = macroPadX + macroCellW / 2;
+    const int rightMacroCentre = macroPadX + macroCellW + macroColGap + macroCellW / 2;
+    const int macroBtnY = topOffset + juce::roundToInt((float)headerH * 0.18f);
+    macroAssignBtn.setBounds(leftMacroCentre - assignBtnSize / 2,
+                             macroBtnY, assignBtnSize, assignBtnSize);
+    macroClearBtn.setBounds(rightMacroCentre - assignBtnSize / 2,
+                            macroBtnY, assignBtnSize, assignBtnSize);
+
+    const int macroSlotsTop = slots[0]->getY();
     const int macroTopLabelH = juce::jmax(9, juce::roundToInt(11.0f * zoomLevel));
     const int macroBottomLabelH = juce::jmax(8, juce::roundToInt(10.0f * zoomLevel));
     const int macroTextGap = juce::jmax(1, juce::roundToInt(2.0f * zoomLevel));
@@ -3659,7 +3926,7 @@ void PluginEditor::resized()
 
     juce::ignoreUnused(macroRowsBottom);
 
-    const int macrosBtnW = masterButtonW;
+    const int macrosBtnW = juce::jmax(58, juce::roundToInt(68.0f * zoomLevel));
     const int macrosBtnY = slotsBottom + mrg;
     parallelCollapseBtn.setBounds(masterX + (masterW - macrosBtnW) / 2,
                                   macrosBtnY,
@@ -3680,8 +3947,16 @@ void PluginEditor::resized()
                          + juce::roundToInt(footerBottomPad);
     const int outputKnobY    = footerTop + outputKnobTop + masterOutputLower;
     masterOutputKnob.setBounds(outputKnobX, outputKnobY, outputKnobSize, outputKnobSize);
-    masterMeterOverlay.setBounds(0, footerTop + masterOutputLower, leftW, juce::jmax(1, footerH - masterOutputLower));
-    masterMeterOverlay.setGeometry(zoomLevel, leftCX, masterW, outputKnobSize);
+    const bool expandMasterMeters = !macroLaneVisible && !hasVisibleParallelPanels();
+    const int meterOverlayW = expandMasterMeters ? getWidth() : leftW;
+    const int meterOverlayY = expandMasterMeters ? juce::roundToInt(zeroLabelCentreY)
+                                                 : footerTop + masterOutputLower;
+    const int meterOverlayBottom = footerTop + footerH;
+    masterMeterOverlay.setBounds(0, meterOverlayY, meterOverlayW,
+                                 juce::jmax(1, meterOverlayBottom - meterOverlayY));
+    masterMeterOverlay.setGeometry(zoomLevel, leftCX, masterW, outputKnobSize,
+                                   expandMasterMeters,
+                                   (float)outputKnobY + (float)outputKnobSize * 0.5f - (float)meterOverlayY);
     masterMeterOverlay.toBack();
     masterOutputKnob.toFront(false);
 
@@ -3825,7 +4100,7 @@ void PluginEditor::timerCallback()
     if (processor.isScanning() && !scanOverlay.isVisible()) scanOverlay.startMonitoring();
 
     masterMeterOverlay.updateMeters();
-
+    updateHostedPluginWindowFocusState();
     const auto setSliderIfChanged = [](juce::Slider& slider, double value)
     {
         if (!slider.isMouseButtonDown() && std::abs(slider.getValue() - value) > 0.0005)

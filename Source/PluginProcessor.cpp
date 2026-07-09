@@ -473,7 +473,10 @@ public:
     void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) override
     {
         if (splitProcessor != nullptr)
+        {
+            splitProcessor->setHostPlayHead(getPlayHead());
             splitProcessor->processBlock(buffer, midiMessages);
+        }
     }
 
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override
@@ -512,7 +515,6 @@ public:
             .findColour(ResizableWindow::backgroundColourId),
             DocumentWindow::closeButton | DocumentWindow::minimiseButton)
     {
-        setAlwaysOnTop(true);
         setUsingNativeTitleBar(false);
         setTitleBarHeight(26);
         hostedEditor = editor;
@@ -527,7 +529,8 @@ public:
         updateResizeLimitsForCurrentEditorSize(editorWidth, editorHeight);
         centreWithSize(getWidth(), getHeight());
         setVisible(true);
-        toFront(true);
+        bringHostrPluginWindowToFront();
+        scheduleDeferredEditorSizeSync();
     }
 
     ~PluginWindow() override
@@ -539,28 +542,55 @@ public:
     void closeButtonPressed() override
     {
         PluginSearchDialog::dismissActive();
+        getProperties().set("hostrHiddenForFocus", false);
+        if (auto* parent = getParentComponent())
+            parent->removeChildComponent(this);
         setVisible(false);
     }
 
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        bringHostrPluginWindowToFront();
+        juce::DocumentWindow::mouseDown(e);
+    }
+
+    void focusGained(FocusChangeType cause) override
+    {
+        juce::ignoreUnused(cause);
+        bringHostrPluginWindowToFront();
+    }
+
+    void focusLost(FocusChangeType cause) override
+    {
+        juce::ignoreUnused(cause);
+        setAlwaysOnTop(false);
+    }
+
 private:
+    void bringHostrPluginWindowToFront()
+    {
+        setAlwaysOnTop(true);
+        toFront(true);
+    }
+
     void componentMovedOrResized(juce::Component& component, bool, bool wasResized) override
     {
         if (wasResized && &component == hostedEditor.getComponent())
-            syncWindowToEditorSize();
+            syncWindowToEditorSize(false);
     }
 
     void childBoundsChanged(juce::Component* child) override
     {
         if (child == hostedEditor.getComponent())
         {
-            syncWindowToEditorSize();
+            syncWindowToEditorSize(false);
             return;
         }
 
         juce::ResizableWindow::childBoundsChanged(child);
     }
 
-    void syncWindowToEditorSize()
+    void syncWindowToEditorSize(bool shouldCentre)
     {
         if (isSyncingEditorSize)
             return;
@@ -576,7 +606,29 @@ private:
 
             setContentComponentSize(editorWidth, editorHeight);
             updateResizeLimitsForCurrentEditorSize(editorWidth, editorHeight);
+
+            if (shouldCentre)
+                centreWithSize(getWidth(), getHeight());
         }
+    }
+
+    void scheduleDeferredEditorSizeSync()
+    {
+        juce::Component::SafePointer<PluginWindow> safeThis(this);
+        juce::MessageManager::callAsync([safeThis]
+        {
+            if (safeThis == nullptr)
+                return;
+
+            safeThis->syncWindowToEditorSize(true);
+
+            juce::Component::SafePointer<PluginWindow> safeAgain(safeThis.getComponent());
+            juce::MessageManager::callAsync([safeAgain]
+            {
+                if (safeAgain != nullptr)
+                    safeAgain->syncWindowToEditorSize(true);
+            });
+        });
     }
 
     void updateResizeLimitsForCurrentEditorSize(int editorWidth, int editorHeight)
@@ -685,6 +737,39 @@ static void connectMainGraphAudioNodes(juce::AudioProcessorGraph& graph,
 
     for (int ch = 0; ch < juce::jmin(srcChannels, dstChannels, 2); ++ch)
         graph.addConnection({ { src.nodeID, ch }, { dst.nodeID, ch } });
+}
+
+static int getInputBusStartChannel(juce::AudioProcessor& processor, int busIndex)
+{
+    int start = 0;
+    for (int bus = 0; bus < busIndex; ++bus)
+        start += processor.getChannelCountOfBus(true, bus);
+    return start;
+}
+
+static void connectExternalSidechainToNode(juce::AudioProcessorGraph& graph,
+                                           juce::AudioProcessorGraph::Node& graphInput,
+                                           juce::AudioProcessorGraph::Node& dst)
+{
+    auto* processor = dst.getProcessor();
+    if (processor == nullptr || processor->getBusCount(true) < 2)
+        return;
+
+    const int sidechainChannels = processor->getChannelCountOfBus(true, 1);
+    if (sidechainChannels <= 0)
+        return;
+
+    const int graphInputChannels = graphInput.getProcessor()->getTotalNumOutputChannels();
+    if (graphInputChannels <= 2)
+        return;
+
+    const int dstStart = getInputBusStartChannel(*processor, 1);
+    const int channelsToConnect = juce::jmin(sidechainChannels, graphInputChannels - 2, 2);
+    for (int ch = 0; ch < channelsToConnect; ++ch)
+        graph.addConnection({ { graphInput.nodeID, 2 + ch }, { dst.nodeID, dstStart + ch } });
+
+    if (sidechainChannels >= 2 && graphInputChannels == 3)
+        graph.addConnection({ { graphInput.nodeID, 2 }, { dst.nodeID, dstStart + 1 } });
 }
 
 static void addExistingSearchPathIfMissing(juce::FileSearchPath& paths, const juce::File& file)
@@ -797,7 +882,7 @@ static StoredEditorSettings loadStoredEditorSettings()
     if (auto xml = juce::XmlDocument::parse(getHostrSettingsFile()))
     {
         StoredEditorSettings settings;
-        settings.zoom = juce::jlimit(0.75f, 2.00f, (float)xml->getDoubleAttribute("editorZoom", 1.25));
+        settings.zoom = juce::jlimit(1.00f, 2.00f, (float)xml->getDoubleAttribute("editorZoom", 1.25));
         settings.skinIndex = hostr::clampSkinIndex(xml->getIntAttribute("skinIndex", 0));
         return settings;
     }
@@ -808,7 +893,7 @@ static StoredEditorSettings loadStoredEditorSettings()
 static void saveStoredEditorSettings(float zoom, int skinIndex)
 {
     juce::XmlElement xml("HostrSettings");
-    xml.setAttribute("editorZoom", (double)juce::jlimit(0.75f, 2.00f, zoom));
+    xml.setAttribute("editorZoom", (double)juce::jlimit(1.00f, 2.00f, zoom));
     xml.setAttribute("skinIndex", hostr::clampSkinIndex(skinIndex));
     xml.writeTo(getHostrSettingsFile());
 }
@@ -816,11 +901,13 @@ static void saveStoredEditorSettings(float zoom, int skinIndex)
 PluginProcessor::PluginProcessor()
     : AudioProcessor(BusesProperties()
         .withInput("Input", juce::AudioChannelSet::stereo(), true)
+        .withInput("Sidechain", juce::AudioChannelSet::mono(), false)
         .withOutput("Output", juce::AudioChannelSet::stereo(), true))
 {
     for (int i = 0; i < macroControlCount; ++i)
     {
         macroNames[(size_t)i] = "M" + juce::String(i + 1);
+        lastAppliedMacroValues[(size_t)i] = -1.0f;
         auto* parameter = new juce::AudioParameterFloat(
             juce::ParameterID("macro" + juce::String(i + 1), 1),
             macroNames[(size_t)i],
@@ -889,15 +976,24 @@ PluginProcessor::PluginProcessor()
     pluginListCandidates.add(legacyAppDataDir.getChildFile("HostPlugin_InstalledPlugins.xml"));
     pluginListCandidates.add(legacyAppDataDir.getChildFile("StudioVerse_InstalledPlugins.xml"));
 
+    bool foundPluginCacheFile = false;
+    bool loadedPluginCacheXml = false;
+    bool foundCorruptPluginCacheFile = false;
     for (const auto& savedListFile : pluginListCandidates)
     {
         if (!savedListFile.existsAsFile())
             continue;
 
+        foundPluginCacheFile = true;
         if (auto xml = juce::XmlDocument::parse(savedListFile))
         {
             knownPluginList.recreateFromXml(*xml);
+            loadedPluginCacheXml = true;
             break;
+        }
+        else
+        {
+            foundCorruptPluginCacheFile = true;
         }
     }
 
@@ -934,6 +1030,13 @@ PluginProcessor::PluginProcessor()
                                      + d.name + " [" + d.pluginFormatName + "]");
         }
     }
+
+    const bool cacheNeedsScan = !foundPluginCacheFile
+                             || !loadedPluginCacheXml
+                             || foundCorruptPluginCacheFile
+                             || knownPluginList.getNumTypes() == 0;
+    knownPluginCacheEmptyOrCorrupt.store(cacheNeedsScan);
+    initialPluginScanRequired.store(cacheNeedsScan);
 
     {
         auto inProgressEntries = readStringListFile(getScanInProgressFile());
@@ -996,7 +1099,7 @@ PluginProcessor::~PluginProcessor()
 
 void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
-    mainGraph->setPlayConfigDetails(getMainBusNumInputChannels(), getMainBusNumOutputChannels(),
+    mainGraph->setPlayConfigDetails(getTotalNumInputChannels(), getMainBusNumOutputChannels(),
                                     sampleRate, samplesPerBlock);
     mainGraph->prepareToPlay(sampleRate, samplesPerBlock);
 
@@ -1011,8 +1114,8 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     {
         macroSmoothedValues[(size_t)i].reset(sampleRate, 0.02);
         macroSmoothedValues[(size_t)i].setCurrentAndTargetValue(getMacroValue(i));
+        lastAppliedMacroValues[(size_t)i] = -1.0f;
     }
-
     // Prepare all ParallelSplits
     for (auto& slot : pluginSlots)
     {
@@ -1129,7 +1232,10 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
 
     juce::SpinLock::ScopedTryLockType graphLock(graphMutationLock);
     if (!bypassHostedGraph && graphLock.isLocked() && hasLoadedSlots && mainGraph)
+    {
+        mainGraph->setPlayHead(getPlayHead());
         mainGraph->processBlock(buffer, midiMessages);
+    }
 
     const auto masterDb = clampProcessorKnobDb(juce::Decibels::gainToDecibels(masterVolume.load(), kProcessorGainMinDb));
     masterVolume.store(processorKnobDbToGain(masterDb));
@@ -1148,7 +1254,10 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     // same buffer that Hostr delivers to the DAW.
     int numChannels = juce::jmin(2, buffer.getNumChannels());
     for (int ch = 0; ch < numChannels; ++ch)
-        outputLevels[ch].store(calculateBlockPeakDb(buffer, ch), std::memory_order_relaxed);
+    {
+        const float channelPeakDb = calculateBlockPeakDb(buffer, ch);
+        outputLevels[ch].store(channelPeakDb, std::memory_order_relaxed);
+    }
 
     if (numChannels == 1)
         outputLevels[1].store(outputLevels[0].load(std::memory_order_relaxed), std::memory_order_relaxed);
@@ -1157,6 +1266,7 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         outputLevels[0].store(-100.0f, std::memory_order_relaxed);
         outputLevels[1].store(-100.0f, std::memory_order_relaxed);
     }
+
 }
 
 bool PluginProcessor::hasParallelOutputOverload() const
@@ -1211,17 +1321,36 @@ void PluginProcessor::setMacroName(int index, const juce::String& name)
     if (index < 0 || index >= macroControlCount)
         return;
 
-    macroNames[(size_t)index] = name.trim().isEmpty() ? ("Macro " + juce::String(index + 1)) : name.trim();
+    juce::ignoreUnused(name);
+    macroNames[(size_t)index] = "M" + juce::String(index + 1);
+}
+
+void PluginProcessor::resetMacroNameToAutomatic(int index)
+{
+    if (index < 0 || index >= macroControlCount)
+        return;
+
+    macroNames[(size_t)index] = "M" + juce::String(index + 1);
 }
 
 void PluginProcessor::clearMacroMappings()
 {
     macroMappings.clear();
+    for (int i = 0; i < macroControlCount; ++i)
+    {
+        lastAppliedMacroValues[(size_t)i] = -1.0f;
+        refreshMacroNameFromMappings(i);
+    }
 }
 
 void PluginProcessor::setMacroMappings(std::vector<MacroMapping> mappings)
 {
     macroMappings = std::move(mappings);
+    for (int i = 0; i < macroControlCount; ++i)
+    {
+        lastAppliedMacroValues[(size_t)i] = -1.0f;
+        refreshMacroNameFromMappings(i);
+    }
 }
 
 bool PluginProcessor::addMacroMapping(const MacroMapping& mapping)
@@ -1231,14 +1360,52 @@ bool PluginProcessor::addMacroMapping(const MacroMapping& mapping)
         || mapping.parameterIndex < 0)
         return false;
 
+    for (const auto& existing : macroMappings)
+        if (existing.scope == mapping.scope
+            && existing.macroIndex == mapping.macroIndex
+            && existing.masterSlot == mapping.masterSlot
+            && existing.chainIndex == mapping.chainIndex
+            && existing.parallelSlot == mapping.parallelSlot
+            && existing.parameterIndex == mapping.parameterIndex)
+            return true;
+
     macroMappings.push_back(mapping);
+    lastAppliedMacroValues[(size_t)mapping.macroIndex] = -1.0f;
+    refreshMacroNameFromMappings(mapping.macroIndex);
     return true;
 }
 
 void PluginProcessor::removeMacroMapping(size_t index)
 {
     if (index < macroMappings.size())
+    {
+        const int macroIndex = macroMappings[index].macroIndex;
         macroMappings.erase(macroMappings.begin() + (std::ptrdiff_t)index);
+        lastAppliedMacroValues[(size_t)macroIndex] = -1.0f;
+        refreshMacroNameFromMappings(macroIndex);
+    }
+}
+
+void PluginProcessor::setMacroParameterDisplayName(int macroIndex, const juce::String& name)
+{
+    if (macroIndex < 0 || macroIndex >= macroControlCount)
+        return;
+
+    const auto trimmed = name.trim();
+    if (trimmed.isEmpty())
+        return;
+
+    for (auto& mapping : macroMappings)
+        if (mapping.macroIndex == macroIndex)
+            mapping.parameterName = trimmed;
+}
+
+void PluginProcessor::refreshMacroNameFromMappings(int macroIndex)
+{
+    if (macroIndex < 0 || macroIndex >= macroControlCount)
+        return;
+
+    macroNames[(size_t)macroIndex] = "M" + juce::String(macroIndex + 1);
 }
 
 juce::StringArray PluginProcessor::getMappableParametersForMasterSlot(int slotIndex) const
@@ -1296,6 +1463,20 @@ bool PluginProcessor::mapMacroToMasterSlotParameter(int macroIndex, int slotInde
     auto* proc = slot.node->getProcessor();
     if (proc == nullptr || parameterIndex < 0 || parameterIndex >= proc->getParameters().size())
         return false;
+
+    for (int i = (int)macroMappings.size(); --i >= 0;)
+    {
+        const auto& existing = macroMappings[(size_t)i];
+        if (existing.scope == MacroTargetScope::MasterSlot
+            && existing.macroIndex == macroIndex
+            && existing.masterSlot == slotIndex
+            && existing.parameterIndex == parameterIndex)
+        {
+            macroMappings.erase(macroMappings.begin() + i);
+            refreshMacroNameFromMappings(macroIndex);
+            return true;
+        }
+    }
 
     MacroMapping mapping;
     mapping.scope = MacroTargetScope::MasterSlot;
@@ -1621,6 +1802,9 @@ void PluginProcessor::applyMacroMappings()
         if (!mapping.enabled)
             continue;
 
+        if (mapping.macroIndex < 0 || mapping.macroIndex >= macroControlCount)
+            continue;
+
         auto* target = resolveMacroTarget(mapping);
         if (target == nullptr)
             continue;
@@ -1633,16 +1817,40 @@ void PluginProcessor::applyMacroMappings()
         if (parameter == nullptr)
             continue;
 
-        float macroValue = smoothedMacroValues[(size_t)mapping.macroIndex];
+        const int macroIndex = mapping.macroIndex;
+        const float smoothedMacroValue = smoothedMacroValues[(size_t)macroIndex];
+        const float lastMacroValue = lastAppliedMacroValues[(size_t)macroIndex];
+        const bool macroMoved = std::abs(smoothedMacroValue - lastMacroValue) > 0.0001f;
+        const float lo = juce::jlimit(0.0f, 1.0f, mapping.targetMin);
+        const float hi = juce::jlimit(0.0f, 1.0f, mapping.targetMax);
+
+        if (!macroMoved)
+        {
+            const float range = hi - lo;
+            if (std::abs(range) <= 0.0001f)
+                continue;
+
+            float learnedMacroValue = juce::jlimit(0.0f, 1.0f, (parameter->getValue() - lo) / range);
+            if (mapping.inverted)
+                learnedMacroValue = 1.0f - learnedMacroValue;
+
+            if (std::abs(learnedMacroValue - getMacroValue(macroIndex)) > 0.0025f)
+                setMacroValue(macroIndex, learnedMacroValue);
+
+            continue;
+        }
+
+        float macroValue = smoothedMacroValue;
         if (mapping.inverted)
             macroValue = 1.0f - macroValue;
 
-        const float lo = juce::jlimit(0.0f, 1.0f, mapping.targetMin);
-        const float hi = juce::jlimit(0.0f, 1.0f, mapping.targetMax);
         const float mappedValue = lo + (hi - lo) * juce::jlimit(0.0f, 1.0f, macroValue);
         if (std::abs(parameter->getValue() - mappedValue) > 0.0001f)
             parameter->setValue(mappedValue);
     }
+
+    for (int i = 0; i < macroControlCount; ++i)
+        lastAppliedMacroValues[(size_t)i] = smoothedMacroValues[(size_t)i];
 }
 
 // ==============================================================================
@@ -1747,6 +1955,7 @@ void PluginProcessor::updateGraphConnections()
             if (pluginSlots[i].node)
             {
                 connectMainGraphAudioNodes(*mainGraph, *lastNode, *pluginSlots[i].node);
+                connectExternalSidechainToNode(*mainGraph, *inputNode, *pluginSlots[i].node);
                 lastNode = pluginSlots[i].node;
             }
         }
@@ -1863,7 +2072,7 @@ void PluginProcessor::loadPlugin(const juce::PluginDescription& description, int
 
         if (getSampleRate() > 0.0 && getBlockSize() > 0)
         {
-            mainGraph->setPlayConfigDetails(getMainBusNumInputChannels(),
+            mainGraph->setPlayConfigDetails(getTotalNumInputChannels(),
                                             getMainBusNumOutputChannels(),
                                             getSampleRate(), getBlockSize());
             mainGraph->prepareToPlay(getSampleRate(), getBlockSize());
@@ -1928,6 +2137,51 @@ void PluginProcessor::closeAllPluginWindows()
             slot.parallelProcessor->closeAllPluginWindows();
 
         destroyHostedPluginWindow(slot.editorWindow);
+    }
+}
+
+void PluginProcessor::setHostedPluginWindowsVisible(bool shouldBeVisible)
+{
+    for (auto& slot : pluginSlots)
+    {
+        if (slot.type == SlotType::ParallelSplit && slot.parallelProcessor != nullptr)
+            slot.parallelProcessor->setHostedPluginWindowsVisible(shouldBeVisible);
+
+        if (slot.editorWindow != nullptr)
+        {
+            auto& props = slot.editorWindow->getProperties();
+            if (shouldBeVisible)
+            {
+                if (!static_cast<bool>(props["hostrHiddenForFocus"]))
+                    continue;
+                props.set("hostrHiddenForFocus", false);
+                slot.editorWindow->setMinimised(false);
+                slot.editorWindow->setVisible(true);
+                slot.editorWindow->setAlwaysOnTop(true);
+                slot.editorWindow->toFront(true);
+            }
+            else if (slot.editorWindow->isVisible())
+            {
+                props.set("hostrHiddenForFocus", true);
+                slot.editorWindow->setVisible(false);
+            }
+        }
+    }
+}
+
+void PluginProcessor::setHostedPluginWindowsAlwaysOnTop(bool shouldBeOnTop)
+{
+    for (auto& slot : pluginSlots)
+    {
+        if (slot.type == SlotType::ParallelSplit && slot.parallelProcessor != nullptr)
+            slot.parallelProcessor->setHostedPluginWindowsAlwaysOnTop(shouldBeOnTop);
+
+        if (slot.editorWindow != nullptr)
+        {
+            slot.editorWindow->setAlwaysOnTop(shouldBeOnTop);
+            if (shouldBeOnTop && slot.editorWindow->isVisible())
+                slot.editorWindow->toFront(false);
+        }
     }
 }
 
@@ -2006,8 +2260,9 @@ void PluginProcessor::showPluginGUI(int slotIndex)
             else
             {
                 slot.editorWindow->setMinimised(false);
-                slot.editorWindow->setAlwaysOnTop(true);
+                slot.editorWindow->getProperties().set("hostrHiddenForFocus", false);
                 slot.editorWindow->setVisible(true);
+                slot.editorWindow->setAlwaysOnTop(true);
                 slot.editorWindow->toFront(true);
             }
         }
@@ -3040,6 +3295,7 @@ void PluginProcessor::moveParallelToParallel(ParallelSplitProcessor* srcParallel
 void PluginProcessor::startScanning(bool clearCacheFirst)
 {
     if (isScanning()) return;
+    initialPluginScanRequired.store(false);
     scanFolderOverride.clear();
 
     if (clearCacheFirst)
@@ -3616,13 +3872,30 @@ void PluginProcessor::loadPluginMetadata()
         xml->writeTo(savedListFile);
 
     rebuildLoadablePluginCache();
+    knownPluginCacheEmptyOrCorrupt.store(knownPluginList.getNumTypes() == 0);
 
     juce::Logger::writeToLog("Scan complete. Total plugins: "
         + juce::String(knownPluginList.getNumTypes())
         + ", new: " + juce::String(scanNewPluginsFound.load()));
 }
 
-bool PluginProcessor::isScanning()    { return isScanningFlag; }
+bool PluginProcessor::isScanning() const { return isScanningFlag.load(); }
+
+bool PluginProcessor::isKnownPluginCacheEmptyOrCorrupt() const
+{
+    if (knownPluginCacheEmptyOrCorrupt.load())
+        return true;
+
+    const juce::SpinLock::ScopedLockType lock(scanSpinLock);
+    return knownPluginList.getNumTypes() == 0;
+}
+
+bool PluginProcessor::shouldRequirePluginScan() const
+{
+    return initialPluginScanRequired.load()
+        && isKnownPluginCacheEmptyOrCorrupt()
+        && !isScanning();
+}
 
 float PluginProcessor::getScanProgress()
 {
@@ -3693,12 +3966,12 @@ void PluginProcessor::clearPendingScanRecoveryMessage()
 
 float PluginProcessor::getEditorZoomScale() const
 {
-    return juce::jlimit(0.75f, 2.00f, editorZoomScale.load());
+    return juce::jlimit(1.00f, 2.00f, editorZoomScale.load());
 }
 
 void PluginProcessor::setEditorZoomScale(float scale)
 {
-    const float clamped = juce::jlimit(0.75f, 2.00f, scale);
+    const float clamped = juce::jlimit(1.00f, 2.00f, scale);
     if (std::abs(editorZoomScale.load() - clamped) < 0.002f)
         return;
 
@@ -3726,6 +3999,7 @@ bool PluginProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
 {
     const auto input  = layouts.getMainInputChannelSet();
     const auto output = layouts.getMainOutputChannelSet();
+    const auto sidechain = layouts.getChannelSet(true, 1);
 
     const bool stereoEffect = input == juce::AudioChannelSet::stereo()
                            && output == juce::AudioChannelSet::stereo();
@@ -3734,7 +4008,11 @@ bool PluginProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
     const bool synthStyle   = input.isDisabled()
                            && output == juce::AudioChannelSet::stereo();
 
-    return stereoEffect || monoEffect || synthStyle;
+    const bool sidechainSupported = sidechain.isDisabled()
+                                 || sidechain == juce::AudioChannelSet::mono()
+                                 || sidechain == juce::AudioChannelSet::stereo();
+
+    return sidechainSupported && (stereoEffect || monoEffect || synthStyle);
 }
 
 juce::AudioProcessorEditor* PluginProcessor::createEditor()

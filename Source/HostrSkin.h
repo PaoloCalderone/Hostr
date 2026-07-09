@@ -452,14 +452,13 @@ inline juce::Image loadSkinAssetImage(const SkinPalette& skin, const char* filen
         return {};
 
     const juce::String relative = "assets/skins/" + juce::String(skin.assetFolder) + "/" + filename;
-    juce::Image image = loadEmbeddedSkinAssetImage(relative);
+    juce::Image image;
+    auto file = findSkinAssetFile(relative);
+    if (file.existsAsFile())
+        image = juce::ImageFileFormat::loadFrom(file);
 
     if (!image.isValid())
-    {
-        auto file = findSkinAssetFile(relative);
-        if (file.existsAsFile())
-            image = juce::ImageFileFormat::loadFrom(file);
-    }
+        image = loadEmbeddedSkinAssetImage(relative);
 
     return image;
 }
@@ -628,10 +627,11 @@ inline void paintBypassLed(juce::Graphics& g,
 
     const float alpha = disabled ? 0.42f : 1.0f;
     const juce::Colour blueOn  = juce::Colour(0xff28b7c9);
-    const juce::Colour blueOff = juce::Colour(0xff1a5c69);
     const auto colour = onState
         ? blueOn.withAlpha(alpha)
-        : blueOff.withAlpha(alpha);
+        : skin.panelRaised.brighter(0.18f).withAlpha(alpha);
+    const auto ringColour = onState ? blueOn.brighter(0.28f).withAlpha(0.90f * alpha)
+                                    : skin.text.withAlpha(0.46f * alpha);
 
     const bool round = std::abs(bounds.getWidth() - bounds.getHeight()) < 2.0f;
     if (round)
@@ -640,8 +640,16 @@ inline void paintBypassLed(juce::Graphics& g,
         g.fillEllipse(bounds);
         g.setColour(colour.brighter(0.18f));
         g.fillEllipse(bounds.reduced(bounds.getWidth() * 0.14f));
-        g.setColour(skin.border.withAlpha(0.72f * alpha));
-        g.drawEllipse(bounds.reduced(0.5f), 1.0f);
+        g.setColour(ringColour);
+        g.drawEllipse(bounds.reduced(0.5f), onState ? 1.4f : 1.2f);
+        if (!onState)
+        {
+            auto slashBounds = bounds.reduced(bounds.getWidth() * 0.28f);
+            g.setColour(skin.text.withAlpha(0.62f * alpha));
+            g.drawLine(slashBounds.getX(), slashBounds.getBottom(),
+                       slashBounds.getRight(), slashBounds.getY(),
+                       juce::jmax(1.4f, bounds.getWidth() * 0.13f));
+        }
     }
     else
     {
@@ -650,9 +658,39 @@ inline void paintBypassLed(juce::Graphics& g,
         g.fillRoundedRectangle(bounds, radius);
         g.setColour(colour.withAlpha(0.84f * alpha));
         g.fillRoundedRectangle(bounds.reduced(bounds.getHeight() * 0.10f), radius * 0.80f);
-        g.setColour(skin.border.withAlpha(0.72f * alpha));
-        g.drawRoundedRectangle(bounds.reduced(0.5f), radius, 1.0f);
+        g.setColour(ringColour);
+        g.drawRoundedRectangle(bounds.reduced(0.5f), radius, onState ? 1.4f : 1.2f);
+        if (!onState)
+        {
+            auto slashBounds = bounds.reduced(bounds.getHeight() * 0.28f);
+            g.setColour(skin.text.withAlpha(0.62f * alpha));
+            g.drawLine(slashBounds.getX(), slashBounds.getBottom(),
+                       slashBounds.getRight(), slashBounds.getY(),
+                       juce::jmax(1.4f, bounds.getHeight() * 0.13f));
+        }
     }
+}
+
+inline void paintRemoveX(juce::Graphics& g,
+                         juce::Rectangle<float> bounds,
+                         const SkinPalette& skin,
+                         bool disabled = false)
+{
+    if (bounds.isEmpty())
+        return;
+
+    const float alpha = disabled ? 0.32f : 0.72f;
+    auto iconBounds = bounds.reduced(bounds.getWidth() * 0.20f,
+                                    bounds.getHeight() * 0.20f);
+    const float stroke = juce::jmax(1.4f, bounds.getHeight() * 0.14f);
+
+    g.setColour(skin.text.withAlpha(alpha));
+    g.drawLine(iconBounds.getTopLeft().getX(), iconBounds.getTopLeft().getY(),
+               iconBounds.getBottomRight().getX(), iconBounds.getBottomRight().getY(),
+               stroke);
+    g.drawLine(iconBounds.getX(), iconBounds.getBottom(),
+               iconBounds.getRight(), iconBounds.getY(),
+               stroke);
 }
 
 inline bool paintLedButton(juce::Graphics& g,

@@ -2,6 +2,7 @@
 #include <JuceHeader.h>
 #include <functional>
 #include <memory>
+#include <vector>
 #include "VendorCache.h"
 
 // ==============================================================================
@@ -46,7 +47,7 @@ private:
 
     struct Row
     {
-        enum class Kind { Group, Plugin };
+        enum class Kind { Group, Plugin, Message };
         Kind         kind       = Kind::Plugin;
         juce::String label;
         juce::String groupKey;
@@ -56,15 +57,24 @@ private:
         int          depth       = 0;
     };
 
+    struct PluginSearchIndexEntry
+    {
+        juce::String normalised;
+        juce::String compact;
+        juce::String displayVendor;
+    };
+
     juce::TextEditor searchBox;
     juce::ComboBox   modeBox;
     juce::ListBox    treeList;
 
     juce::Array<juce::PluginDescription> allPlugins;
     juce::Array<Row>                     rows;
+    std::vector<PluginSearchIndexEntry>  searchIndex;
     juce::StringArray                    collapsedGroups;
     BrowserMode                          browserMode = BrowserMode::Format;
     bool                                 isFiltering = false;
+    bool                                 pluginLoadStarted = false;
     std::shared_ptr<VendorCache>         vendorCache;
 
     void rebuildRows();

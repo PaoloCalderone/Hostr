@@ -161,6 +161,58 @@ static juce::String groupKey(const juce::String& prefix, const juce::String& lab
     return prefix + ":" + label.toLowerCase();
 }
 
+static juce::String normaliseSearchText(juce::String text)
+{
+    text = text.toLowerCase();
+
+    juce::String normalised;
+    bool lastWasSpace = true;
+    for (int i = 0; i < text.length(); ++i)
+    {
+        const auto c = text[i];
+        if (juce::CharacterFunctions::isLetterOrDigit(c))
+        {
+            normalised += juce::String::charToString(c);
+            lastWasSpace = false;
+        }
+        else if (!lastWasSpace)
+        {
+            normalised += " ";
+            lastWasSpace = true;
+        }
+    }
+
+    return normalised.trim();
+}
+
+static juce::String compactSearchText(const juce::String& normalised)
+{
+    return normalised.removeCharacters(" ");
+}
+
+static bool fuzzyPluginMatch(const juce::String& query,
+                             const juce::String& normalised,
+                             const juce::String& compact)
+{
+    const auto normalisedQuery = normaliseSearchText(query);
+    if (normalisedQuery.isEmpty())
+        return true;
+
+    const auto compactQuery = compactSearchText(normalisedQuery);
+    if (compact.contains(compactQuery))
+        return true;
+
+    juce::StringArray tokens;
+    tokens.addTokens(normalisedQuery, " ", {});
+    tokens.removeEmptyStrings();
+
+    for (const auto& token : tokens)
+        if (!normalised.contains(token) && !compact.contains(token))
+            return false;
+
+    return true;
+}
+
 static int roleSortOrder(const juce::String& role)
 {
     return role == "Virtual Instruments" ? 0 : 1;
@@ -170,6 +222,24 @@ PluginSearchDialog::PluginSearchDialog(const juce::Array<juce::PluginDescription
     : allPlugins(plugins)
 {
     const auto& skin = hostr::currentSkin();
+    vendorCache = getCachedVendorCache(allPlugins);
+    searchIndex.reserve((size_t)allPlugins.size());
+    for (const auto& plugin : allPlugins)
+    {
+        PluginSearchIndexEntry entry;
+        entry.displayVendor = vendorCache != nullptr ? vendorCache->resolveVendor(plugin)
+                                                     : plugin.manufacturerName;
+        if (entry.displayVendor.isEmpty()) entry.displayVendor = "(Unknown)";
+        entry.normalised = normaliseSearchText(plugin.name + " "
+                                             + plugin.descriptiveName + " "
+                                             + entry.displayVendor + " "
+                                             + plugin.manufacturerName + " "
+                                             + plugin.category + " "
+                                             + displayFormatLabel(plugin.pluginFormatName) + " "
+                                             + plugin.fileOrIdentifier);
+        entry.compact = compactSearchText(entry.normalised);
+        searchIndex.push_back(std::move(entry));
+    }
 
     searchBox.setTextToShowWhenEmpty("Search by name or manufacturer...", skin.mutedText.withAlpha(0.70f));
     searchBox.setFont(juce::Font(juce::FontOptions(14.0f)));
@@ -206,7 +276,7 @@ PluginSearchDialog::PluginSearchDialog(const juce::Array<juce::PluginDescription
 void PluginSearchDialog::rebuildRows()
 {
     rows.clear();
-    juce::String query = searchBox.getText().trim().toLowerCase();
+    juce::String query = searchBox.getText().trim();
     isFiltering = query.isNotEmpty();
     const bool needsVendor = isFiltering || browserMode == BrowserMode::Vendor;
     if (needsVendor && vendorCache == nullptr)
@@ -225,10 +295,11 @@ void PluginSearchDialog::rebuildRows()
     for (int i = 0; i < allPlugins.size(); ++i)
     {
         const auto& d = allPlugins[i];
-        juce::String cleanMf;
+            juce::String cleanMf;
         if (needsVendor)
         {
-            cleanMf = vendorCache != nullptr ? vendorCache->resolveVendor(d) : d.manufacturerName;
+            cleanMf = i >= 0 && i < (int)searchIndex.size() ? searchIndex[(size_t)i].displayVendor
+                                                            : d.manufacturerName;
             if (cleanMf.isEmpty()) cleanMf = "(Unknown)";
         }
 
@@ -242,12 +313,8 @@ void PluginSearchDialog::rebuildRows()
 
         if (isFiltering)
         {
-            juce::String searchableMf = cleanMf.toLowerCase();
-            if (!d.name.toLowerCase().contains(query) &&
-                !searchableMf.contains(query) &&
-                !d.manufacturerName.toLowerCase().contains(query) &&
-                !category.toLowerCase().contains(query) &&
-                !format.toLowerCase().contains(query))
+            if (i < 0 || i >= (int)searchIndex.size()
+                || !fuzzyPluginMatch(query, searchIndex[(size_t)i].normalised, searchIndex[(size_t)i].compact))
                 continue;
         }
 
@@ -312,8 +379,16 @@ void PluginSearchDialog::rebuildRows()
             rows.add(pRow);
         }
 
+        if (rows.isEmpty())
+        {
+            Row message;
+            message.kind = Row::Kind::Message;
+            message.label = "No plugins found";
+            rows.add(message);
+        }
+
         treeList.updateContent();
-        if (!rows.isEmpty())
+        if (!rows.isEmpty() && rows[0].kind == Row::Kind::Plugin)
             treeList.selectRow(0, juce::dontSendNotification);
         treeList.repaint();
         return;
@@ -401,7 +476,11 @@ void PluginSearchDialog::comboBoxChanged(juce::ComboBox* box)
 {
     if (box == &modeBox)
     {
-        browserMode = (BrowserMode) modeBox.getSelectedId();
+        const auto newMode = (BrowserMode) modeBox.getSelectedId();
+        if (newMode == browserMode)
+            return;
+
+        browserMode = newMode;
         if (browserMode == BrowserMode::Vendor && vendorCache == nullptr)
             vendorCache = getCachedVendorCache(allPlugins);
         rebuildRows();
@@ -488,7 +567,14 @@ void PluginSearchDialog::paintListBoxItem(int row, juce::Graphics& g, int w, int
 
     int indent = r.depth * 18 + 6;
 
-    if (r.kind == Row::Kind::Group)
+    if (r.kind == Row::Kind::Message)
+    {
+        g.setColour(skin.mutedText.withAlpha(0.70f));
+        g.setFont(juce::Font(juce::FontOptions(13.0f)));
+        g.drawText(r.label, indent + 6, 0, w - indent - 12, h,
+                   juce::Justification::centredLeft, true);
+    }
+    else if (r.kind == Row::Kind::Group)
     {
         juce::String arrow = r.collapsed ? "> " : "v ";
 
@@ -525,6 +611,15 @@ void PluginSearchDialog::listBoxItemClicked(int row, const juce::MouseEvent&)
     if (row < 0 || row >= rows.size()) return;
     const Row r = rows[row];
 
+    if (r.kind == Row::Kind::Message)
+        return;
+
+    if (r.kind == Row::Kind::Plugin)
+    {
+        selectAndLoad(row);
+        return;
+    }
+
     if (r.kind == Row::Kind::Group)
     {
         juce::String key = r.groupKey;
@@ -543,11 +638,13 @@ void PluginSearchDialog::listBoxItemDoubleClicked(int row, const juce::MouseEven
 
 void PluginSearchDialog::selectAndLoad(int row)
 {
+    if (pluginLoadStarted) return;
     if (row < 0 || row >= rows.size()) return;
     const Row r = rows[row];
     if (r.kind != Row::Kind::Plugin) return;
     if (r.pluginIndex < 0 || r.pluginIndex >= allPlugins.size()) return;
 
+    pluginLoadStarted = true;
     auto sel = allPlugins[r.pluginIndex];
     auto callback = onPluginSelected;
     if (auto* cw = findParentComponentOfClass<juce::CallOutBox>())

@@ -85,6 +85,9 @@ public:
     // Linearized and smoothed gains actually used in DSP.
         juce::LinearSmoothedValue<float> inputGainLinear;
         juce::LinearSmoothedValue<float> outputGainLinear;
+        juce::AudioBuffer<float> workBuffer;
+        juce::AudioBuffer<float> outputBuffer;
+        juce::MidiBuffer midiBuffer;
 
         float outLevelL = -100.0f;
         float outLevelR = -100.0f;
@@ -103,6 +106,7 @@ public:
     void prepareToPlay(double sampleRate, int samplesPerBlock);
     void releaseResources();
     void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages); // Duplicate the input, process the branches, and add the final output.
+    void setHostPlayHead(juce::AudioPlayHead* playHead);
 
     int getNumChains() const { return (int)chains.size(); }
     int getTotalParallelSplitCount() const;
@@ -134,6 +138,8 @@ public:
                                bool openEditor = false);
     void removePluginFromChain(ParallelChainData& chain, int slot);
     void closeAllPluginWindows();
+    void setHostedPluginWindowsVisible(bool shouldBeVisible);
+    void setHostedPluginWindowsAlwaysOnTop(bool shouldBeOnTop);
     void createParallelSplitInChain(ParallelChainData& chain, int slot);
     void updateChainConnections(ParallelChainData& chain);
     void setSlotBypassed(ParallelChainData& chain, int slot, bool bypass);
@@ -150,6 +156,8 @@ private:
     std::vector<juce::AudioBuffer<float>> delayBuffers;
     std::vector<int> delayPositions;
     std::vector<int> delayLengths;
+    juce::AudioBuffer<float> inputSnapshot;
+    juce::AudioPlayHead* hostPlayHead = nullptr;
 
     // Create the chain's internal graph and its IO nodes if missing.
     void initializeChain(ParallelChainData& chain);

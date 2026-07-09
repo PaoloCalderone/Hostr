@@ -67,7 +67,6 @@ public:
                              .findColour(ResizableWindow::backgroundColourId),
                          DocumentWindow::closeButton | DocumentWindow::minimiseButton)
     {
-        setAlwaysOnTop(true);
         setUsingNativeTitleBar(false);
         setTitleBarHeight(26);
         hostedEditor = editor;
@@ -82,7 +81,8 @@ public:
         updateResizeLimitsForCurrentEditorSize(editorWidth, editorHeight);
         centreWithSize(getWidth(), getHeight());
         setVisible(true);
-        toFront(true);
+        bringHostrPluginWindowToFront();
+        scheduleDeferredEditorSizeSync();
     }
 
     ~ParallelPluginWindow() override
@@ -94,28 +94,53 @@ public:
     void closeButtonPressed() override
     {
         PluginSearchDialog::dismissActive();
+        getProperties().set("hostrHiddenForFocus", false);
         setVisible(false);
     }
 
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        bringHostrPluginWindowToFront();
+        juce::DocumentWindow::mouseDown(e);
+    }
+
+    void focusGained(FocusChangeType cause) override
+    {
+        juce::ignoreUnused(cause);
+        bringHostrPluginWindowToFront();
+    }
+
+    void focusLost(FocusChangeType cause) override
+    {
+        juce::ignoreUnused(cause);
+        setAlwaysOnTop(false);
+    }
+
 private:
+    void bringHostrPluginWindowToFront()
+    {
+        setAlwaysOnTop(true);
+        toFront(true);
+    }
+
     void componentMovedOrResized(juce::Component& component, bool, bool wasResized) override
     {
         if (wasResized && &component == hostedEditor.getComponent())
-            syncWindowToEditorSize();
+            syncWindowToEditorSize(false);
     }
 
     void childBoundsChanged(juce::Component* child) override
     {
         if (child == hostedEditor.getComponent())
         {
-            syncWindowToEditorSize();
+            syncWindowToEditorSize(false);
             return;
         }
 
         juce::ResizableWindow::childBoundsChanged(child);
     }
 
-    void syncWindowToEditorSize()
+    void syncWindowToEditorSize(bool shouldCentre)
     {
         if (isSyncingEditorSize)
             return;
@@ -131,7 +156,29 @@ private:
 
             setContentComponentSize(editorWidth, editorHeight);
             updateResizeLimitsForCurrentEditorSize(editorWidth, editorHeight);
+
+            if (shouldCentre)
+                centreWithSize(getWidth(), getHeight());
         }
+    }
+
+    void scheduleDeferredEditorSizeSync()
+    {
+        juce::Component::SafePointer<ParallelPluginWindow> safeThis(this);
+        juce::MessageManager::callAsync([safeThis]
+        {
+            if (safeThis == nullptr)
+                return;
+
+            safeThis->syncWindowToEditorSize(true);
+
+            juce::Component::SafePointer<ParallelPluginWindow> safeAgain(safeThis.getComponent());
+            juce::MessageManager::callAsync([safeAgain]
+            {
+                if (safeAgain != nullptr)
+                    safeAgain->syncWindowToEditorSize(true);
+            });
+        });
     }
 
     void updateResizeLimitsForCurrentEditorSize(int editorWidth, int editorHeight)
@@ -204,7 +251,10 @@ public:
     void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) override
     {
         if (splitProcessor != nullptr)
+        {
+            splitProcessor->setHostPlayHead(getPlayHead());
             splitProcessor->processBlock(buffer, midiMessages);
+        }
     }
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override
     {
@@ -465,6 +515,7 @@ void ParallelSplitProcessor::prepareToPlay(double sampleRate, int samplesPerBloc
 {
     currentSampleRate = sampleRate;
     currentBlockSize  = samplesPerBlock;
+    inputSnapshot.setSize(2, samplesPerBlock, false, false, true);
 
     auto prepareSmoothing = [sampleRate](ParallelChainData& chain)
     {
@@ -482,8 +533,12 @@ void ParallelSplitProcessor::prepareToPlay(double sampleRate, int samplesPerBloc
     {
         auto& chain = chains[(size_t)i];
         prepareSmoothing(chain);
+        chain.workBuffer.setSize(2, samplesPerBlock, false, false, true);
+        chain.outputBuffer.setSize(2, samplesPerBlock, false, false, true);
+        chain.midiBuffer.ensureSize(4096);
         initializeChain(chain);
         chain.chainGraph->setPlayConfigDetails(2, 2, sampleRate, samplesPerBlock);
+        chain.chainGraph->setPlayHead(hostPlayHead);
         chain.chainGraph->prepareToPlay(sampleRate, samplesPerBlock);
     }
 
@@ -498,6 +553,23 @@ void ParallelSplitProcessor::releaseResources()
 
     for (auto& b : delayBuffers)
         b.setSize(0, 0);
+
+    inputSnapshot.setSize(0, 0);
+}
+
+void ParallelSplitProcessor::setHostPlayHead(juce::AudioPlayHead* playHead)
+{
+    hostPlayHead = playHead;
+
+    for (auto& chain : chains)
+    {
+        if (chain.chainGraph)
+            chain.chainGraph->setPlayHead(playHead);
+
+        for (auto& slot : chain.slots)
+            if (slot.valid && slot.type == ChainSlotType::ParallelSplit && slot.parallelProcessor != nullptr)
+                slot.parallelProcessor->setHostPlayHead(playHead);
+    }
 }
 
 // ==============================================================================
@@ -507,6 +579,7 @@ void ParallelSplitProcessor::releaseResources()
 void ParallelSplitProcessor::updateChainConnections(ParallelChainData& chain)
 {
     if (!chain.chainGraph) return;
+    chain.chainGraph->setPlayHead(hostPlayHead);
 
     for (auto& c : chain.chainGraph->getConnections())
         chain.chainGraph->removeConnection(c);
@@ -516,6 +589,8 @@ void ParallelSplitProcessor::updateChainConnections(ParallelChainData& chain)
     {
         auto& sl = chain.slots[i];
         if (!sl.valid || !sl.node || sl.bypassed) continue;
+        if (sl.type == ChainSlotType::ParallelSplit && sl.parallelProcessor != nullptr)
+            sl.parallelProcessor->setHostPlayHead(hostPlayHead);
         connectParallelGraphAudioNodes(*chain.chainGraph, *last, *sl.node);
         last = sl.node;
     }
@@ -728,6 +803,55 @@ void ParallelSplitProcessor::closeAllPluginWindows()
     }
 }
 
+void ParallelSplitProcessor::setHostedPluginWindowsVisible(bool shouldBeVisible)
+{
+    for (auto& chain : chains)
+    {
+        for (auto& slot : chain.slots)
+        {
+            if (slot.parallelProcessor != nullptr)
+                slot.parallelProcessor->setHostedPluginWindowsVisible(shouldBeVisible);
+
+            if (slot.editorWindow != nullptr)
+            {
+                auto& props = slot.editorWindow->getProperties();
+                if (shouldBeVisible)
+                {
+                    if (!static_cast<bool>(props["hostrHiddenForFocus"]))
+                        continue;
+                    props.set("hostrHiddenForFocus", false);
+                    slot.editorWindow->setMinimised(false);
+                    slot.editorWindow->setVisible(true);
+                    slot.editorWindow->setAlwaysOnTop(true);
+                    slot.editorWindow->toFront(true);
+                }
+                else if (slot.editorWindow->isVisible())
+                {
+                    props.set("hostrHiddenForFocus", true);
+                    slot.editorWindow->setVisible(false);
+                }
+            }
+        }
+    }
+}
+
+void ParallelSplitProcessor::setHostedPluginWindowsAlwaysOnTop(bool shouldBeOnTop)
+{
+    for (auto& chain : chains)
+        for (auto& slot : chain.slots)
+        {
+            if (slot.parallelProcessor != nullptr)
+                slot.parallelProcessor->setHostedPluginWindowsAlwaysOnTop(shouldBeOnTop);
+
+            if (slot.editorWindow != nullptr)
+            {
+                slot.editorWindow->setAlwaysOnTop(shouldBeOnTop);
+                if (shouldBeOnTop && slot.editorWindow->isVisible())
+                    slot.editorWindow->toFront(false);
+            }
+        }
+}
+
 void ParallelSplitProcessor::createParallelSplitInChain(ParallelChainData& chain, int slot)
 {
     if (slot < 0 || !chain.chainGraph) return;
@@ -789,8 +913,9 @@ void ParallelSplitProcessor::showPluginGUI(ParallelChainData& chain, int slot)
         else
         {
             sl.editorWindow->setMinimised(false);
-            sl.editorWindow->setAlwaysOnTop(true);
+            sl.editorWindow->getProperties().set("hostrHiddenForFocus", false);
             sl.editorWindow->setVisible(true);
+            sl.editorWindow->setAlwaysOnTop(true);
             sl.editorWindow->toFront(true);
         }
         return;
@@ -933,7 +1058,8 @@ void ParallelSplitProcessor::processChainFull(ParallelChainData& chain,
         return;
     }
 
-    juce::AudioBuffer<float> work(ch, smp);
+    auto& work = chain.workBuffer;
+    work.setSize(ch, smp, false, false, true);
     for (int c = 0; c < ch; ++c) work.copyFrom(c, 0, inputBuf, c, 0, smp);
     calculateInputLevels(chain, work);
 
@@ -945,7 +1071,11 @@ void ParallelSplitProcessor::processChainFull(ParallelChainData& chain,
     for (int c = 0; c < ch; ++c)
         work.applyGainRamp(c, 0, smp, inputGainStart, inputGainEnd);
 
-    if (chain.chainGraph) chain.chainGraph->processBlock(work, midi);
+    if (chain.chainGraph)
+    {
+        chain.chainGraph->setPlayHead(hostPlayHead);
+        chain.chainGraph->processBlock(work, midi);
+    }
     calculateLevel(chain, work);
 
     const auto outputDb = clampParallelProcessorKnobDb(chain.outputVolDb.load());
@@ -976,17 +1106,19 @@ void ParallelSplitProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         return;
     }
 
-    juce::AudioBuffer<float> snap(ch, smp);
+    auto& snap = inputSnapshot;
+    snap.setSize(ch, smp, false, false, true);
     for (int c = 0; c < ch; ++c) snap.copyFrom(c, 0, buffer, c, 0, smp);
 
-    std::vector<juce::AudioBuffer<float>> chainOut((size_t)getNumChains());
     bool anySolo = false;
     int activeCount = 0;
     for (int i = 0; i < getNumChains(); ++i)
     {
         auto& chain = chains[(size_t)i];
-        processChainFull(chain, snap, chainOut[(size_t)i], midiMessages);
-        applyDelay(chainOut[(size_t)i], delayBuffers[(size_t)i],
+        chain.midiBuffer.clear();
+        chain.midiBuffer.addEvents(midiMessages, 0, smp, 0);
+        processChainFull(chain, snap, chain.outputBuffer, chain.midiBuffer);
+        applyDelay(chain.outputBuffer, delayBuffers[(size_t)i],
                    delayPositions[(size_t)i], delayLengths[(size_t)i]);
         if (chain.solo && !chain.muted) anySolo = true;
         if (!chain.muted) ++activeCount;
@@ -999,7 +1131,7 @@ void ParallelSplitProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         for (int i = 0; i < getNumChains(); ++i)
             if (chains[(size_t)i].solo && !chains[(size_t)i].muted)
                 for (int c = 0; c < ch; ++c)
-                    buffer.addFrom(c, 0, chainOut[(size_t)i], c, 0, smp);
+                    buffer.addFrom(c, 0, chains[(size_t)i].outputBuffer, c, 0, smp);
     }
     else
     {
@@ -1013,7 +1145,7 @@ void ParallelSplitProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         for (int i = 0; i < getNumChains(); ++i)
             if (!chains[(size_t)i].muted)
                 for (int c = 0; c < ch; ++c)
-                    buffer.addFrom(c, 0, chainOut[(size_t)i], c, 0, smp);
+                    buffer.addFrom(c, 0, chains[(size_t)i].outputBuffer, c, 0, smp);
     }
 }
 

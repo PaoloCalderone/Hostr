@@ -40,6 +40,11 @@ static juce::String formatKnobDb(float db)
     return (db >= 0.0f ? "+" : "") + juce::String(db, 1) + " dB";
 }
 
+static juce::Font getGainScaleLabelFont(float baseSize)
+{
+    return juce::Font(juce::FontOptions(juce::jmax(7.0f, baseSize * 0.88f)));
+}
+
 static std::unique_ptr<juce::Drawable> createSearchMenuIcon(juce::Colour colour)
 {
     auto icon = std::make_unique<juce::DrawablePath>();
@@ -582,7 +587,6 @@ public:
                              .findColour(ResizableWindow::backgroundColourId),
                          DocumentWindow::closeButton | DocumentWindow::minimiseButton)
     {
-        setAlwaysOnTop(true);
         setUsingNativeTitleBar(false);
         setTitleBarHeight(26);
         auto* component = new ParallelSplitComponent(split, pluginProc);
@@ -592,7 +596,7 @@ public:
         setResizeLimits(520, 360, 2400, 1200);
         centreWithSize(760, 560);
         setVisible(true);
-        toFront(true);
+        toFront(false);
     }
 
     void closeButtonPressed() override
@@ -604,12 +608,22 @@ public:
 static constexpr float PDOT_X_RATIO     = 15.0f / 35.0f;
 static constexpr float PDOT_SIZE_RATIO  = 10.0f / 35.0f;
 static constexpr float PREMOVE_SZ_RATIO = 16.0f / 35.0f;
+static constexpr float PARALLEL_BYPASS_VISUAL_RATIO = 0.32f;
+static constexpr float PARALLEL_BYPASS_HIT_RATIO = 1.05f;
+static constexpr float PARALLEL_REMOVE_HIT_RATIO = 1.05f;
+
+static juce::Rectangle<float> centredMinHitBounds(juce::Rectangle<float> visualBounds, float minimumSize)
+{
+    const float hitSize = juce::jmax(minimumSize, juce::jmax(visualBounds.getWidth(), visualBounds.getHeight()));
+    return visualBounds.withSizeKeepingCentre(hitSize, hitSize);
+}
 
 juce::Rectangle<float> ParallelChainSlotComponent::getBypassDotBounds() const
 {
     const float h  = (float)getHeight();
     const float baseSz = h * PDOT_SIZE_RATIO;
-    const float sz = baseSz * 0.875f;
+    const float sz = juce::jmin(juce::jmax(1.0f, h - 4.0f),
+                                juce::jmax(baseSz, h * PARALLEL_BYPASS_VISUAL_RATIO));
     const float x  = h * PDOT_X_RATIO + baseSz * 0.5f - sz * 0.5f;
     return { x, h / 2.0f - sz / 2.0f, sz, sz };
 }
@@ -618,9 +632,7 @@ juce::Rectangle<int> ParallelChainSlotComponent::getRemoveBtnBounds() const
 {
     const float h  = (float)getHeight();
     const int maxSize = juce::jmax(1, juce::roundToInt(h - 4.0f));
-    const int size = juce::jmin(maxSize,
-                                juce::jmax(juce::roundToInt(h * PREMOVE_SZ_RATIO),
-                                           juce::roundToInt(h * PDOT_SIZE_RATIO)));
+    const int size = juce::jmin(maxSize, juce::jmax(1, juce::roundToInt(h * PREMOVE_SZ_RATIO)));
     const int x    = getWidth() - juce::roundToInt(h * PDOT_X_RATIO) - size;
     const int y    = getHeight() / 2 - size / 2;
     return { x, y, size, size };
@@ -698,6 +710,11 @@ void ParallelChainSlotComponent::paint(juce::Graphics& g)
         g.fillRoundedRectangle(bounds.reduced(2), cornerSize - 1.0f);
     }
     hostr::paintTextureOverlay(g, bounds.reduced(3.0f), skin, hasSurface ? 0.16f : 0.45f);
+    if (isBypassed)
+    {
+        g.setColour(skin.panelInset.withAlpha(0.42f));
+        g.fillRoundedRectangle(bounds.reduced(3.0f), cornerSize - 2.0f);
+    }
 
     // --- Bypass dot (blue circular on/off) ---
     auto dot = getBypassDotBounds();
@@ -715,14 +732,12 @@ void ParallelChainSlotComponent::paint(juce::Graphics& g)
     const int xRight   = showRemove ? getRemoveBtnBounds().getX() : getWidth() - 4;
     g.drawText(chain.slots[slotIndex].name,
                dotRight, 0, xRight - dotRight, getHeight(),
-               juce::Justification::centredLeft, true);
+               juce::Justification::centred, true);
 
     // --- X button (same as master) ---
     if (showRemove)
     {
-        g.setColour(skin.text.withAlpha(effectivelyDisabled ? 0.24f : 0.5f));
-        g.setFont(juce::Font(juce::FontOptions(h * 0.38f).withStyle("Bold")));
-        g.drawText("x", getRemoveBtnBounds(), juce::Justification::centred, false);
+        hostr::paintRemoveX(g, getRemoveBtnBounds().toFloat(), skin, effectivelyDisabled);
     }
 }
 
@@ -737,7 +752,7 @@ void ParallelChainSlotComponent::mouseDown(const juce::MouseEvent& e)
     bool isOccupied = chain.slots[(size_t)slotIndex].valid;
 
     if (isOccupied &&
-        getRemoveBtnBounds().contains(e.getPosition()) &&
+        centredMinHitBounds(getRemoveBtnBounds().toFloat(), (float)getHeight() * PARALLEL_REMOVE_HIT_RATIO).contains(e.position) &&
         !e.mods.isRightButtonDown())
     {
         auto* splitComponent = findParentComponentOfClass<ParallelSplitComponent>();
@@ -769,7 +784,7 @@ void ParallelChainSlotComponent::mouseDown(const juce::MouseEvent& e)
     if (e.mods.isRightButtonDown()) { showPluginMenu(); return; }
 
     // Click on bypass toggle area (dot)
-    auto dotHit = getBypassDotBounds().expanded(6.0f);
+    auto dotHit = centredMinHitBounds(getBypassDotBounds(), (float)getHeight() * PARALLEL_BYPASS_HIT_RATIO);
     if (dotHit.contains(e.position))
     {
         const bool isParallelSplitSlot = chain.slots[slotIndex].type == ParallelSplitProcessor::ChainSlotType::ParallelSplit
@@ -972,9 +987,8 @@ void ParallelChainSlotComponent::showPluginMenu()
             {
                 if (sl.editorWindow)
                 {
-                    sl.editorWindow->setAlwaysOnTop(true);
                     sl.editorWindow->setVisible(true);
-                    sl.editorWindow->toFront(true);
+                    sl.editorWindow->toFront(false);
                 }
                 else
                 {
@@ -1233,13 +1247,14 @@ void ChainHeaderComponent::paint(juce::Graphics& g)
     {
         if (!button.isVisible()) return;
         auto rb = button.getBounds().toFloat();
-        juce::ignoreUnused(accent);
         const bool isAdd = text == "+";
+        juce::ignoreUnused(accent);
+
         hostr::paintLedButton(g, rb, skin,
-                              isAdd ? "chain-plus.png" : "chain-minus.png",
-                              text,
-                              skin.text.withAlpha(isAdd ? 0.92f : 0.68f),
-                              effectivelyDisabled);
+                               isAdd ? "chain-plus.png" : "chain-minus.png",
+                               text,
+                               skin.text.withAlpha(0.96f),
+                               effectivelyDisabled);
     };
 
     drawRoundHeaderButton(addBtn, "+", accentColour.brighter(0.20f));
@@ -1254,7 +1269,7 @@ void ChainHeaderComponent::paint(juce::Graphics& g)
     const int rangeLabelY = juce::roundToInt(knobMidY - (float)rangeLabelH * 0.5f);
 
     // Range labels "-24" / "24" on knob sides, aligned with knob center 
-    g.setFont(juce::jmax(8.0f, labelReferenceH * 0.15f));
+    g.setFont(getGainScaleLabelFont(juce::jmax(8.0f, labelReferenceH * 0.15f)));
     g.setColour(skin.mutedText.withAlpha(disabledByAncestor ? 0.45f : 1.0f));
     // Knob LEFT side
     const float rangeGap = W * 0.008f;
@@ -1394,7 +1409,7 @@ void ChainFooterComponent::paint(juce::Graphics& g)
     const int rangeLabelH = juce::jmax(12, juce::roundToInt(labelReferenceH * 0.15f));
     const int rangeLabelY = juce::roundToInt(knobMidY - (float)rangeLabelH * 0.5f);
 
-    g.setFont(juce::jmax(8.0f, labelReferenceH * 0.15f));
+    g.setFont(getGainScaleLabelFont(juce::jmax(8.0f, labelReferenceH * 0.15f)));
     g.setColour(skin.mutedText.withAlpha(effectivelyDisabled ? 0.42f : 1.0f));
     const float rangeGap = W * 0.008f;
     const float rangeW = W * 0.16f;
@@ -1908,7 +1923,7 @@ void ParallelSplitComponent::setOutputFooterTop(int footerTopPixels)
 
 int ParallelSplitComponent::getColumnWidth() const
 {
-    return juce::jmax(1, juce::roundToInt(160.0f * zoomLevel));
+    return juce::jmax(1, juce::roundToInt(170.0f * zoomLevel));
 }
 
 int ParallelSplitComponent::getContentWidthForColumns(int columnCount) const

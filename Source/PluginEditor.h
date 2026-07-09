@@ -89,7 +89,8 @@ public:
     explicit MasterMeterOverlay(PluginProcessor& p);
     ~MasterMeterOverlay() override;
 
-    void setGeometry(float zoom, int masterCentreX, int masterWidth, int outputKnobSize);
+    void setGeometry(float zoom, int masterCentreX, int masterWidth, int outputKnobSize,
+                     bool expanded, float outputKnobCentreY);
     void updateMeters();
     void paint(juce::Graphics& g) override;
 
@@ -102,6 +103,8 @@ private:
     int centreX = 0;
     int masterW = 0;
     int knobSize = 0;
+    bool expandedLayout = false;
+    float knobCentreY = 0.0f;
     std::atomic<float> inputMeterL  { -100.0f };
     std::atomic<float> inputMeterR  { -100.0f };
     std::atomic<float> outputMeterL { -100.0f };
@@ -329,6 +332,8 @@ public:
     // Draw background, master chain, and parallel panels.
     void paint(juce::Graphics&) override;
     void resized() override;
+    void focusGained(FocusChangeType cause) override;
+    void focusLost(FocusChangeType cause) override;
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
     void timerCallback() override;
     void showOptionsMenu();
@@ -425,6 +430,8 @@ private:
     bool macroLaneVisible = false;
     bool macroAssignmentMode = false;
     bool macroClearMode = false;
+    int  armedMacroIndex = -1;
+    bool hostedWindowsVisibleForFocus = true;
     int  currentDropTarget   = -1;
     float zoomLevel = 1.25f;
     DragPayload activeDragPayload;  // Cross-chain drag payload in progress
@@ -445,10 +452,11 @@ private:
 
     static constexpr int MACRO_LANE_W  = 116;
     static constexpr int MACRO_COLLAPSED_LANE_W = 0;
-    static constexpr int MASTER_CHAIN_W = 160;
+    static constexpr int MASTER_CHAIN_W = 170;
     static constexpr int BASE_H        = 875;
     static constexpr int RIGHT_PANEL_W = 525;
-    static constexpr float MIN_ZOOM    = 0.75f;
+    static constexpr int TOP_TRIM      = 12;
+    static constexpr float MIN_ZOOM    = 1.00f;
     static constexpr float MAX_ZOOM    = 2.00f;
 
     void beginMacroLearn(int macroIndex);
@@ -458,6 +466,8 @@ private:
     void mouseDoubleClick(const juce::MouseEvent& e) override;
     void updateMacroAssignmentMode();
     void pollMacroLearn();
+    void setHostedPluginWindowsVisibleForFocus(bool shouldBeVisible);
+    void updateHostedPluginWindowFocusState();
     void performLayoutUpdate();
     bool hasVisibleParallelPanels() const;
     int  getDisplayedParallelChainCount() const;

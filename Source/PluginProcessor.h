@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include <atomic>
+#include <cstdint>
 #include <thread>
 #include "ParallelSplitProcessor.h"
 
@@ -85,7 +86,9 @@ public:
     void removePluginFromParallelSplit(juce::AudioProcessorGraph::Node& chain, int slotIndex);
 
     void startScanning(bool clearCacheFirst = false);
-    bool isScanning();
+    bool isScanning() const;
+    bool shouldRequirePluginScan() const;
+    bool isKnownPluginCacheEmptyOrCorrupt() const;
     float getScanProgress();
     juce::String getScanCurrentName();
     int  getNewPluginsFoundCount() const;
@@ -102,6 +105,10 @@ public:
     void  setEditorZoomScale(float scale);
     int   getEditorSkinIndex() const;
     void  setEditorSkinIndex(int index);
+    bool  getEditorMacroLaneVisible() const noexcept { return editorMacroLaneVisible.load(); }
+    void  setEditorMacroLaneVisible(bool visible) noexcept { editorMacroLaneVisible.store(visible); }
+    bool  getEditorParallelPanelsCollapsed() const noexcept { return editorParallelPanelsCollapsed.load(); }
+    void  setEditorParallelPanelsCollapsed(bool collapsed) noexcept { editorParallelPanelsCollapsed.store(collapsed); }
 
     void timerCallback() override;
     void debugPrintPlugins();
@@ -120,6 +127,8 @@ public:
         return inputLevels[channel].load(std::memory_order_relaxed);
     }
     bool hasParallelOutputOverload() const;
+    void setHostedPluginWindowsVisible(bool shouldBeVisible);
+    void setHostedPluginWindowsAlwaysOnTop(bool shouldBeOnTop);
 
     enum class SlotType { Empty, Plugin, ParallelSplit };
 
@@ -166,6 +175,8 @@ public:
     std::atomic<float> inputGain    { 0.0f };
     std::atomic<float> editorZoomScale { 1.25f };
     std::atomic<int>   editorSkinIndex { 0 };
+    std::atomic<bool>  editorMacroLaneVisible { false };
+    std::atomic<bool>  editorParallelPanelsCollapsed { false };
     juce::String abSnapshotA;
     juce::String abSnapshotB;
     bool activeABSlotIsA = true;
@@ -175,11 +186,13 @@ public:
     void setMacroValue(int index, float value);
     juce::String getMacroName(int index) const;
     void setMacroName(int index, const juce::String& name);
+    void resetMacroNameToAutomatic(int index);
     const std::vector<MacroMapping>& getMacroMappings() const { return macroMappings; }
     void clearMacroMappings();
     void setMacroMappings(std::vector<MacroMapping> mappings);
     bool addMacroMapping(const MacroMapping& mapping);
     void removeMacroMapping(size_t index);
+    void setMacroParameterDisplayName(int macroIndex, const juce::String& name);
     void removeInvalidMacroMappings();
     void removeMacroMappingsForTargetPath(const juce::String& targetPath, bool includeChildren);
     void remapMacroTargetPaths(const juce::String& firstPath, const juce::String& secondPath, bool swapTargets);
@@ -223,6 +236,8 @@ private:
     std::atomic<int>   scanNewPluginsFound{ 0     };
     std::atomic<bool>  scanClearCache    { false  };
     std::atomic<bool>  scanCompletedWithError { false };
+    std::atomic<bool>  initialPluginScanRequired { false };
+    std::atomic<bool>  knownPluginCacheEmptyOrCorrupt { false };
     juce::String scanCurrentName;
     juce::String scanErrorMessage;
     juce::String scanRecoveryMessage;
@@ -242,6 +257,8 @@ private:
     juce::AudioParameterFloat* masterVolumeParameter = nullptr;
     std::array<juce::AudioParameterBool*, 8> masterSlotBypassParameters {};
     std::array<juce::String, macroControlCount> macroNames {};
+    std::array<bool, macroControlCount> macroNameIsCustom {};
+    std::array<float, macroControlCount> lastAppliedMacroValues {};
     std::vector<MacroMapping> macroMappings;
     juce::String scanFolderOverride;
     juce::Array<juce::PluginDescription> loadablePluginCache;
@@ -249,6 +266,7 @@ private:
     bool loadablePluginCacheInitialized = false;
 
     void applyMacroMappings();
+    void refreshMacroNameFromMappings(int macroIndex);
     juce::AudioProcessor* resolveMacroTarget(const MacroMapping& mapping) const;
     void setSlotBypassedInternal(int slotIndex, bool bypassed, bool notifyHost);
 

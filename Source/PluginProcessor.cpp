@@ -665,23 +665,6 @@ static void destroyHostedPluginWindow(std::unique_ptr<juce::DocumentWindow>& win
     window.reset();
 }
 
-class ScopedProcessingSuspender
-{
-public:
-    explicit ScopedProcessingSuspender(PluginProcessor& p) : processor(p)
-    {
-        processor.beginGraphMutation();
-    }
-
-    ~ScopedProcessingSuspender()
-    {
-        processor.endGraphMutation();
-    }
-
-private:
-    PluginProcessor& processor;
-};
-
 void PluginProcessor::beginGraphMutation()
 {
     if (graphMutationDepth++ == 0)
@@ -1073,6 +1056,7 @@ PluginProcessor::PluginProcessor()
 
 PluginProcessor::~PluginProcessor()
 {
+    cancelPendingUpdate();
     saveStoredEditorSettings(getEditorZoomScale(), getEditorSkinIndex());
     stopTimer();
     shouldStopScanning = true;
@@ -1130,36 +1114,14 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     else
         reconfigureGraph();
 
-    // Defer all state restoration to the message thread — the graph is now
-    // initialized but audio callbacks may fire before the message thread runs,
-    // which is safe since the graph passes audio through even with empty slots.
-    if (!defaultPresetLoaded && presetManager)
+    // AsyncUpdater cancels pending restoration when this processor is destroyed.
+    if (presetManager)
     {
-        defaultPresetLoaded = true;
-
-        if (pendingStateData.getSize() > 0)
+        const juce::ScopedLock lock(pendingStateLock);
+        if (!defaultPresetLoaded.exchange(true))
         {
-            // DAW restore: apply the state that was stashed in setStateInformation.
-            pendingStateApplyQueued = true;
-            juce::MemoryBlock stateCopy (pendingStateData);
-            pendingStateData.reset();
-            juce::MessageManager::callAsync([this, stateCopy = std::move(stateCopy)]() mutable
-            {
-                pendingStateApplyQueued = false;
-                if (presetManager)
-                    if (auto xml = getXmlFromBinary(stateCopy.getData(), (int)stateCopy.getSize()))
-                        presetManager->applyPresetXml(*xml);
-            });
-        }
-        else
-        {
-            // No DAW state — try loading the default preset file.
-            juce::MessageManager::callAsync([this]()
-            {
-                if (presetManager && presetManager->isApplyingPreset) return;
-                if (presetManager)
-                    presetManager->loadDefaultPreset();
-            });
+            loadDefaultOnUpdate = true;
+            triggerAsyncUpdate();
         }
     }
 }
@@ -1196,13 +1158,19 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         inputLevels[1].store(-100.0f, std::memory_order_relaxed);
     }
 
+    // No slot or hosted processor may be read while a preset is rebuilding it.
+    // Audio never waits for plug-in construction or state restoration.
+    juce::SpinLock::ScopedTryLockType graphLock(graphMutationLock);
     bool hasLoadedSlots = false;
-    for (const auto& slot : pluginSlots)
+    if (graphLock.isLocked())
     {
-        if (slot.isValid)
+        for (const auto& slot : pluginSlots)
         {
-            hasLoadedSlots = true;
-            break;
+            if (slot.isValid)
+            {
+                hasLoadedSlots = true;
+                break;
+            }
         }
     }
 
@@ -1230,10 +1198,10 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
             buffer.applyGainRamp(ch, 0, buffer.getNumSamples(), inputGainStart, inputGainEnd);
     }
 
-    juce::SpinLock::ScopedTryLockType graphLock(graphMutationLock);
     if (!bypassHostedGraph && graphLock.isLocked() && hasLoadedSlots && mainGraph)
     {
-        mainGraph->setPlayHead(getPlayHead());
+        hostedPlayHead.capture(getPlayHead());
+        mainGraph->setPlayHead(&hostedPlayHead);
         mainGraph->processBlock(buffer, midiMessages);
     }
 
@@ -1873,30 +1841,38 @@ void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)
 
 void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
 {
-    if (!presetManager || sizeInBytes <= 0) return;
+    if (data == nullptr || sizeInBytes <= 0) return;
 
-    // Block completely if a preset restore is already in progress or queued.
-    // Some AU plugins call setStateInformation on the host during instantiation;
-    // ignore those calls entirely to prevent a second applyPresetXml run.
-    if (presetManager->isApplyingPreset || pendingStateApplyQueued) return;
-
-    if (defaultPresetLoaded)
     {
-        // Graph is already live — apply on message thread, but only once.
-        pendingStateApplyQueued = true;
-        juce::MemoryBlock stateCopy (data, (size_t)sizeInBytes);
-        juce::MessageManager::callAsync([this, stateCopy = std::move(stateCopy)]() mutable
-        {
-            pendingStateApplyQueued = false;
-            if (presetManager)
-                if (auto xml = getXmlFromBinary(stateCopy.getData(), (int)stateCopy.getSize()))
-                    presetManager->applyPresetXml(*xml);
-        });
-    }
-    else
-    {
-        // prepareToPlay hasn't fired yet — stash and apply there.
+        const juce::ScopedLock lock(pendingStateLock);
         pendingStateData.replaceAll(data, (size_t)sizeInBytes);
+    }
+
+    if (defaultPresetLoaded.load())
+        triggerAsyncUpdate();
+}
+
+void PluginProcessor::handleAsyncUpdate()
+{
+    juce::MemoryBlock state;
+    bool loadDefault = false;
+    {
+        const juce::ScopedLock lock(pendingStateLock);
+        state.swapWith(pendingStateData);
+        loadDefault = std::exchange(loadDefaultOnUpdate, false);
+    }
+
+    if (!presetManager)
+        return;
+
+    if (state.getSize() > 0)
+    {
+        if (auto xml = getXmlFromBinary(state.getData(), (int)state.getSize()))
+            presetManager->applyPresetXml(*xml);
+    }
+    else if (loadDefault)
+    {
+        presetManager->loadDefaultPreset();
     }
 }
 

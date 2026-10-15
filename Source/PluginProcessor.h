@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <thread>
 #include "ParallelSplitProcessor.h"
+#include "HostedPlayHead.h"
 
 // ==============================================================================
 // The heart of the host plugin:
@@ -17,7 +18,7 @@
 // forward — avoid circular dependencies in the header
 class PresetManager;
 
-class PluginProcessor : public juce::AudioProcessor, public juce::Timer
+class PluginProcessor : public juce::AudioProcessor, public juce::Timer, private juce::AsyncUpdater
 {
 public:
     static constexpr int macroControlCount = 8;
@@ -165,6 +166,11 @@ public:
         std::unique_ptr<ParallelSplitProcessor> parallelSplitOwner = nullptr;
     };
 
+private:
+    // Declared before slots so it outlives every hosted processor.
+    HostedPlayHead hostedPlayHead;
+
+public:
     std::array<LoadedPluginInfo, 8> pluginSlots;
     juce::AudioPluginFormatManager formatManager;
     juce::KnownPluginList knownPluginList;
@@ -243,13 +249,13 @@ private:
     juce::String scanRecoveryMessage;
     int currentFormatIndex = 0;
 
-    bool defaultPresetLoaded = false;
+    std::atomic<bool> defaultPresetLoaded { false };
 
     // DAW State received before prepareToPlay
     juce::MemoryBlock pendingStateData;
-
-    // Prevent duplicate queue of callAsync for the restore of the DAW state.
-    bool pendingStateApplyQueued = false;
+    juce::CriticalSection pendingStateLock;
+    bool loadDefaultOnUpdate = false; // Protected by pendingStateLock.
+    void handleAsyncUpdate() override;
     int graphMutationDepth = 0;
     juce::SpinLock graphMutationLock;
     std::array<juce::AudioParameterFloat*, macroControlCount> macroParameters {};
@@ -271,4 +277,19 @@ private:
     void setSlotBypassedInternal(int slotIndex, bool bypassed, bool notifyHost);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginProcessor)
+};
+
+class ScopedProcessingSuspender
+{
+public:
+    explicit ScopedProcessingSuspender(PluginProcessor& p) : processor(p)
+    {
+        processor.beginGraphMutation();
+    }
+
+    ~ScopedProcessingSuspender() { processor.endGraphMutation(); }
+
+private:
+    PluginProcessor& processor;
+    JUCE_DECLARE_NON_COPYABLE(ScopedProcessingSuspender)
 };

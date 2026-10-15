@@ -556,6 +556,8 @@ bool PresetManager::applyPresetXmlInPlaceIfCompatible(const juce::XmlElement& xm
     if (isApplyingPreset || xml.getTagName() != "HostrPreset")
         return false;
 
+    ScopedProcessingSuspender suspend(processor);
+
     if (!masterTopologyMatches(processor, xml))
         return false;
 
@@ -660,6 +662,8 @@ bool PresetManager::applyPresetXml(const juce::XmlElement& xml)
         juce::Logger::writeToLog("PresetManager: tag radice non valido: " + xml.getTagName());
         return false;
     }
+
+    ScopedProcessingSuspender suspend(processor);
 
     // STEP 1: Notify the UI to destroy all ParallelSplit panels before removing processors.
     // This prevents a crash from dangling pointers.

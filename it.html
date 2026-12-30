@@ -1,0 +1,639 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hostr - Parallel Plugin Rack</title>
+  <meta name="description" content="Hostr è un rack audio JUCE per creare catene in serie, split paralleli e split annidati dentro un solo insert.">
+  <meta property="og:title" content="Hostr - Parallel Plugin Rack">
+  <meta property="og:description" content="Rack audio JUCE con catena master, Parallel Split, macro per la DAW, preset portabili e installer multipiattaforma.">
+  <meta property="og:image" content="assets/HostrLogo-2048.png">
+  <link rel="canonical" href="https://paolocalderone.github.io/Hostr/it.html">
+  <link rel="alternate" hreflang="en" href="https://paolocalderone.github.io/Hostr/">
+  <link rel="alternate" hreflang="it" href="https://paolocalderone.github.io/Hostr/it.html">
+  <link rel="icon" href="assets/HostrReadmeLogo.png">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #06080d;
+      --panel: #101821;
+      --panel-2: #17232d;
+      --ink: #f5f8fb;
+      --muted: #a9b6c2;
+      --line: rgba(159, 188, 209, .24);
+      --cyan: #35d4e8;
+      --blue: #348cf6;
+      --violet: #8f74ff;
+      --green: #39f08d;
+      --amber: #f7bd52;
+      --red: #ff6a73;
+      --shadow: 0 22px 90px rgba(0, 0, 0, .42);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+      line-height: 1.55;
+    }
+
+    a { color: inherit; }
+    img { max-width: 100%; display: block; }
+    code {
+      border: 1px solid rgba(134, 168, 190, .22);
+      border-radius: 5px;
+      background: rgba(255, 255, 255, .06);
+      padding: 2px 6px;
+      color: #d8eef6;
+      font-family: "SFMono-Regular", Consolas, monospace;
+      font-size: .92em;
+      white-space: nowrap;
+    }
+
+    .wrap {
+      width: min(1180px, calc(100% - 40px));
+      margin: 0 auto;
+    }
+
+    .topbar {
+      position: fixed;
+      z-index: 20;
+      inset: 0 0 auto;
+      border-bottom: 1px solid rgba(255, 255, 255, .08);
+      background: rgba(6, 8, 13, .78);
+      backdrop-filter: blur(18px);
+    }
+
+    .nav {
+      min-height: 66px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      font-weight: 850;
+      letter-spacing: 0;
+    }
+
+    .brand img {
+      width: 38px;
+      height: 38px;
+      border-radius: 9px;
+      box-shadow: 0 0 28px rgba(53, 212, 232, .22);
+    }
+
+    .links {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      color: var(--muted);
+      font-size: 14px;
+      font-weight: 720;
+    }
+
+    .links a {
+      min-height: 36px;
+      display: inline-flex;
+      align-items: center;
+      padding: 7px 11px;
+      border-radius: 7px;
+      text-decoration: none;
+    }
+
+    .lang-link {
+      min-width: 44px;
+      min-height: 44px;
+      display: inline-grid;
+      place-items: center;
+      border-radius: 7px;
+      color: var(--cyan);
+      font-size: 14px;
+      font-weight: 850;
+      text-decoration: none;
+    }
+
+    .lang-link:hover { background: rgba(255, 255, 255, .07); }
+
+    .links { margin-left: auto; }
+
+    .links a:hover {
+      color: var(--ink);
+      background: rgba(255, 255, 255, .07);
+    }
+
+    .hero {
+      position: relative;
+      min-height: 760px;
+      padding: 128px 0 74px;
+      overflow: hidden;
+      display: grid;
+      align-items: end;
+      border-bottom: 1px solid rgba(255, 255, 255, .08);
+    }
+
+    .hero::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background:
+        linear-gradient(90deg, rgba(6, 8, 13, .96) 0%, rgba(6, 8, 13, .76) 38%, rgba(6, 8, 13, .36) 100%),
+        linear-gradient(180deg, rgba(6, 8, 13, .18) 0%, rgba(6, 8, 13, .88) 92%),
+        url("assets/Hostr-v1.3.2-1.png") center top / cover no-repeat;
+      transform: scale(1.015);
+    }
+
+    .hero::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      height: 150px;
+      background: linear-gradient(180deg, rgba(6, 8, 13, 0), var(--bg));
+    }
+
+    .hero-content {
+      position: relative;
+      z-index: 2;
+      max-width: 690px;
+    }
+
+    .hero-logo {
+      width: 112px;
+      height: 112px;
+      margin-bottom: 26px;
+      border-radius: 24px;
+      box-shadow: 0 18px 56px rgba(53, 212, 232, .24);
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(56px, 9vw, 118px);
+      line-height: .9;
+      letter-spacing: 0;
+    }
+
+    .lead {
+      max-width: 660px;
+      margin: 26px 0 0;
+      color: #d2dbe3;
+      font-size: clamp(18px, 2vw, 23px);
+    }
+
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 26px 0 0;
+    }
+
+    .badge {
+      border: 1px solid rgba(255, 255, 255, .16);
+      border-radius: 999px;
+      background: rgba(255, 255, 255, .08);
+      padding: 7px 11px;
+      color: #dbe8ef;
+      font-size: 13px;
+      font-weight: 820;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 34px;
+    }
+
+    .button {
+      min-height: 46px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      border: 1px solid rgba(255, 255, 255, .16);
+      border-radius: 8px;
+      padding: 11px 15px;
+      background: rgba(255, 255, 255, .08);
+      color: var(--ink);
+      text-decoration: none;
+      font-weight: 850;
+    }
+
+    .button.primary {
+      border-color: rgba(53, 212, 232, .52);
+      background: linear-gradient(135deg, #34d5ea, #755cff);
+      color: #071018;
+      box-shadow: 0 18px 42px rgba(53, 212, 232, .18);
+    }
+
+    .section {
+      padding: 82px 0;
+      border-bottom: 1px solid rgba(255, 255, 255, .08);
+    }
+
+    .section-head {
+      display: grid;
+      grid-template-columns: minmax(220px, 360px) minmax(0, 1fr);
+      gap: 34px;
+      align-items: start;
+      margin-bottom: 28px;
+    }
+
+    h2 {
+      margin: 0;
+      font-size: clamp(30px, 4vw, 48px);
+      line-height: 1;
+      letter-spacing: 0;
+    }
+
+    .section-head p,
+    .section-copy {
+      margin: 0;
+      color: var(--muted);
+      font-size: 17px;
+      max-width: 770px;
+    }
+
+    .feature-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .feature,
+    .download,
+    .tech-note {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: linear-gradient(180deg, rgba(255, 255, 255, .06), rgba(255, 255, 255, .03));
+      padding: 20px;
+      box-shadow: 0 14px 42px rgba(0, 0, 0, .18);
+    }
+
+    .feature strong,
+    .download strong,
+    .tech-note strong {
+      display: block;
+      margin-bottom: 8px;
+      font-size: 17px;
+    }
+
+    .feature p,
+    .download p,
+    .tech-note p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .showcase {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #0b1118;
+      padding: 10px;
+      box-shadow: var(--shadow);
+    }
+
+    .showcase img {
+      width: 100%;
+      border-radius: 5px;
+    }
+
+    .download-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .download a {
+      display: inline-flex;
+      margin-top: 16px;
+      color: var(--cyan);
+      font-size: 14px;
+      font-weight: 850;
+      text-decoration: none;
+    }
+
+    .survey {
+      margin-top: 18px;
+      border: 1px solid rgba(53, 212, 232, .34);
+      border-radius: 8px;
+      background: rgba(53, 212, 232, .08);
+      padding: 20px;
+    }
+
+    .survey h3 {
+      margin: 0 0 8px;
+      font-size: 20px;
+    }
+
+    .survey p {
+      margin: 0;
+      max-width: 780px;
+      color: var(--muted);
+    }
+
+    .survey a {
+      display: inline-flex;
+      margin-top: 16px;
+      color: var(--cyan);
+      font-weight: 850;
+      text-decoration: none;
+    }
+
+    .chain-diagram {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #091017;
+      padding: 22px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+
+    .chain-lane {
+      display: grid;
+      grid-template-columns: 120px minmax(110px, 1fr) minmax(110px, 1fr) minmax(110px, 1fr) 120px;
+      gap: 12px;
+      align-items: center;
+      min-height: 74px;
+      position: relative;
+    }
+
+    .chain-lane + .chain-lane { margin-top: 18px; }
+
+    .node {
+      min-height: 54px;
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--panel);
+      color: #eef7fb;
+      font-size: 14px;
+      font-weight: 820;
+      text-align: center;
+      padding: 8px;
+    }
+
+    .node.input { border-color: rgba(53, 212, 232, .6); background: rgba(53, 212, 232, .12); }
+    .node.plugin { border-color: rgba(52, 140, 246, .58); }
+    .node.split { border-color: rgba(143, 116, 255, .72); background: rgba(143, 116, 255, .13); }
+    .node.mix { border-color: rgba(57, 240, 141, .62); background: rgba(57, 240, 141, .10); }
+    .node.out { border-color: rgba(247, 189, 82, .66); background: rgba(247, 189, 82, .10); }
+
+    .arrow {
+      position: relative;
+    }
+
+    .arrow::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      right: -18px;
+      top: 50%;
+      height: 2px;
+      background: rgba(169, 182, 194, .48);
+      transform: translateY(-50%);
+    }
+
+    .nested {
+      grid-column: 2 / 5;
+      border: 1px solid rgba(143, 116, 255, .36);
+      border-radius: 8px;
+      background: rgba(143, 116, 255, .07);
+      padding: 16px;
+    }
+
+    .nested-title {
+      margin-bottom: 12px;
+      color: #dcd7ff;
+      font-size: 13px;
+      font-weight: 860;
+      text-transform: uppercase;
+      letter-spacing: .06em;
+    }
+
+    .nested-grid {
+      display: grid;
+      grid-template-columns: 92px minmax(90px, 1fr) minmax(90px, 1fr) 92px;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .logic-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 18px;
+    }
+
+    .tech-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .footer {
+      padding: 34px 0 48px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    @media (max-width: 920px) {
+      .links { display: none; }
+      .hero { min-height: 700px; }
+      .section-head,
+      .feature-grid,
+      .download-grid,
+      .tech-grid,
+      .logic-grid {
+        grid-template-columns: 1fr;
+      }
+      .chain-lane,
+      .nested-grid {
+        grid-template-columns: 1fr;
+      }
+      .arrow::after { display: none; }
+      .nested { grid-column: auto; }
+    }
+
+    @media (max-width: 560px) {
+      .wrap { width: min(100% - 24px, 1180px); }
+      .hero { padding-top: 104px; min-height: 640px; }
+      .hero-logo { width: 84px; height: 84px; }
+      .section { padding: 58px 0; }
+      .button { width: 100%; }
+      code { white-space: normal; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <nav class="wrap nav" aria-label="Navigazione principale">
+      <a class="brand" href="#top">
+        <img src="assets/HostrReadmeLogo.png" alt="">
+        <span>Hostr</span>
+      </a>
+      <div class="links">
+        <a href="#features">Funzioni</a>
+        <a href="#download">Download</a>
+        <a href="#flow">Flusso audio</a>
+        <a href="#dev">Sviluppatori</a>
+      </div>
+      <a class="lang-link" href="index.html" lang="en" hreflang="en" aria-label="EN, English version">EN</a>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="wrap hero-content">
+        <img class="hero-logo" src="assets/HostrLogo-2048.png" alt="Logo di Hostr">
+        <h1>Hostr</h1>
+        <p class="lead">Un rack audio JUCE per costruire catene in serie, split paralleli e routing annidati dentro un solo insert, senza moltiplicare bus e tracce nella DAW.</p>
+        <div class="badges" aria-label="Compatibilità e stato">
+          <span class="badge">macOS</span>
+          <span class="badge">Windows</span>
+          <span class="badge">VST3 | AU | Standalone</span>
+          <span class="badge">Beta</span>
+        </div>
+        <div class="actions">
+          <a class="button primary" href="#download">Scarica l'ultima versione</a>
+          <a class="button" href="#flow">Flusso audio</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>Struttura</h2>
+          <p>Hostr ospita effetti AU, VST3 e VST2 in una catena master a 8 slot. Ogni slot può diventare un Parallel Split, e ogni split può contenere altre catene, altri plugin e un altro split annidato.</p>
+        </div>
+        <div class="feature-grid">
+          <article class="feature">
+            <strong>Catena master a 8 slot</strong>
+            <p>Costruisci un percorso in serie compatto con plugin, bypass per ogni slot, gain in ingresso, volume master e meter stereo.</p>
+          </article>
+          <article class="feature">
+            <strong>Parallel Split annidabili</strong>
+            <p>Duplica il segnale su rami indipendenti, somma i ritorni e inserisci split dentro altri rami quando serve un routing più articolato.</p>
+          </article>
+          <article class="feature">
+            <strong>Macro automatizzabili</strong>
+            <p>Puoi assegnare 8 macro ai parametri dei plugin ospitati, anche nei percorsi paralleli, e controllare il rack dalla DAW.</p>
+          </article>
+          <article class="feature">
+            <strong>Preset portabili</strong>
+            <p>I file <code>.hostrpreset</code> salvano plugin, stato binario, assegnazioni delle macro, struttura degli split, gain, solo, mute e bypass.</p>
+          </article>
+          <article class="feature">
+            <strong>Trascinamento fra catene</strong>
+            <p>Sposta i plugin fra la catena master e i rami paralleli: il loro stato resta intatto e i collegamenti audio si aggiornano.</p>
+          </article>
+          <article class="feature">
+            <strong>Skin e scanner</strong>
+            <p>La libreria indicizzata velocizza la ricerca dei plugin installati. Le skin cambiano l'aspetto del rack, non il modo di lavorare.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-label="Interfaccia di Hostr">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>Interfaccia del plugin</h2>
+        </div>
+        <div class="showcase">
+          <img src="assets/Hostr-v1.3.2-1.png" alt="Interfaccia di Hostr con split parallelo e routing fra le catene">
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="download">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>Download</h2>
+          <p>Scegli il pacchetto per il tuo sistema. Più sotto trovi il flusso audio e le indicazioni per compilare dal codice sorgente.</p>
+        </div>
+        <div class="download-grid">
+          <article class="download">
+            <strong>macOS</strong>
+            <p>Pacchetto <code>.zip</code> per macOS con CPU Apple Silicon.</p>
+            <a href="https://github.com/PaoloCalderone/Hostr/releases/download/Hostr-v1.3.2/Hostr-MacOS-Arm.zip">Scarica</a>
+          </article>
+          <article class="download">
+            <strong>macOS Intel</strong>
+            <p>Pacchetto <code>.zip</code> per macOS con CPU Intel.</p>
+            <a href="https://github.com/PaoloCalderone/Hostr/releases/download/Hostr-v1.3.2/Hostr-MacOS-Intel.zip">Scarica</a>
+          </article>
+          <article class="download">
+            <strong>Windows</strong>
+            <p>Pacchetto <code>.zip</code> per Windows.</p>
+            <a href="https://github.com/PaoloCalderone/Hostr/releases/download/Hostr-v1.3.2/HostrWindows.zip">Scarica</a>
+          </article>
+        </div>
+        <div class="survey">
+          <h3>Questionario per beta tester</h3>
+          <p>Se provi Hostr, segnala eventuali bug rispondendo a poche domande nel questionario per beta tester.</p>
+          <a href="https://docs.google.com/forms/d/e/1FAIpQLScb817Rfri17RVmvtgSvn-ZfyyZXaAr_RFoCriAb4hANGFAZA/viewform">Questionario per beta tester</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="flow">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>Flusso audio</h2>
+        </div>
+        <div class="logic-grid">
+          <article class="tech-note">
+            <strong>1. Copia del buffer</strong>
+            <p>Lo split copia il buffer in ingresso: ogni catena parte dallo stesso materiale audio.</p>
+          </article>
+          <article class="tech-note">
+            <strong>2. Elaborazione per ramo</strong>
+            <p>Ogni catena applica gain in ingresso, elaborazione interna, gain in uscita, mute, solo e misurazione.</p>
+          </article>
+          <article class="tech-note">
+            <strong>3. Split annidato</strong>
+            <p>Uno split annidato si comporta come un nodo del ramo: elabora i propri rami e restituisce un buffer già sommato.</p>
+          </article>
+          <article class="tech-note">
+            <strong>4. Somma e uscita</strong>
+            <p>I rami attivi vengono riallineati, sommati e restituiti alla catena master, prima del volume master.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="dev">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>Per sviluppatori</h2>
+        </div>
+        <div class="tech-grid">
+          <article class="tech-note">
+            <strong>Motore audio</strong>
+            <p><code>PluginProcessor.cpp</code> gestisce il grafo master, lo scanner, le macro, i preset e l'elaborazione principale. <code>ParallelSplitProcessor.cpp</code> gestisce catene, split annidati, latenza e somma dei rami.</p>
+          </article>
+          <article class="tech-note">
+            <strong>Compilare dal codice sorgente</strong>
+            <p>Apri <code>Hostr.jucer</code> con Projucer, rigenera l'exporter per la tua piattaforma e compila con Xcode, Visual Studio o il sistema di build Linux.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap footer">
+    <span>Progetto Hostr. Rack di plugin paralleli in JUCE per catene audio a più livelli.</span>
+  </footer>
+</body>
+</html>

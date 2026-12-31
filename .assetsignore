@@ -1,0 +1,11 @@
+# The site shares this repo with the plugin source: publish only what is listed.
+/*
+!/index.html
+!/it.html
+!/assets/
+/assets/*
+!/assets/site.css
+!/assets/site.js
+!/assets/favicon.svg
+!/assets/fonts/
+!/assets/Hostr-v1.3.2-1.png

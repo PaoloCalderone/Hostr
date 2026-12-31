@@ -1,0 +1,9 @@
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "hostr",
+  "compatibility_date": "2026-11-29",
+  "observability": { "enabled": true },
+  "routes": [{ "pattern": "hostr.paolinosound.com", "custom_domain": true }],
+  // Static files only. .assetsignore lists the few files that belong to the site.
+  "assets": { "directory": "." }
+}
